@@ -2,8 +2,9 @@ name: iOS TestFlight (signed archive and App Store Connect upload)
 
 # Manual, separate from mobile-candidate.yml (which stays unsigned/simulator-only).
 # Requires repository secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64.
-# Web bundle is built on Linux (the wrapper refuses non-Linux Node 24.19.0);
-# only the native archive, signing and upload run on macOS.
+# The web bundle is built on Linux (the wrapper refuses non-Linux Node 24.19.0);
+# the macOS job creates an App Store distribution certificate and provisioning
+# profile through the App Store Connect API, signs manually and uploads to TestFlight.
 
 on:
   workflow_dispatch:
@@ -79,6 +80,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       TEAM_ID: UYF9SW46K7
+      BUNDLE_ID: io.trainoracle.app
     defaults:
       run:
         working-directory: publisher
@@ -128,26 +130,15 @@ jobs:
             if (!cfg || id.endsWith('_comment') || !cfg.buildSettings) continue;
             if (String(cfg.name).replaceAll('"', '') !== 'Release') continue;
             if (!cfg.buildSettings.PRODUCT_BUNDLE_IDENTIFIER) continue;
-            cfg.buildSettings.CODE_SIGN_STYLE = 'Automatic';
+            cfg.buildSettings.CODE_SIGN_STYLE = 'Manual';
             cfg.buildSettings.DEVELOPMENT_TEAM = 'UYF9SW46K7';
             cfg.buildSettings.CODE_SIGN_IDENTITY = '"Apple Distribution"';
-            cfg.buildSettings.PROVISIONING_PROFILE_SPECIFIER = '""';
             patched += 1;
           }
           if (patched !== 1) throw new Error('Expected exactly one App Release configuration, patched ' + patched);
           fs.writeFileSync(path, project.writeSync());
-          console.log('App Release configuration set to automatic App Store distribution signing');
+          console.log('App Release configuration set to manual App Store distribution signing');
           NODE
-
-      - name: Report effective signing settings
-        shell: bash
-        run: |
-          mkdir -p output
-          xcodebuild -project ios/App/App.xcodeproj -target App -configuration Release -showBuildSettings \
-            | grep -E "^ *(CODE_SIGN|DEVELOPMENT_TEAM|PROVISIONING_PROFILE)" | sort -u | tee output/signing-settings.txt
-          grep -qE "CODE_SIGN_IDENTITY = .*Apple Distribution" output/signing-settings.txt
-          grep -qE "DEVELOPMENT_TEAM = UYF9SW46K7" output/signing-settings.txt
-          grep -qE "CODE_SIGN_STYLE = Automatic" output/signing-settings.txt
 
       - name: Verify Xcode 26 and iOS 26 SDK or newer
         shell: bash
@@ -165,17 +156,24 @@ jobs:
             || /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :ITSAppUsesNonExemptEncryption" "$PLIST"
 
-      - name: Install App Store Connect API key
+      - name: Create App Store distribution certificate and profile
         shell: bash
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
         run: |
+          set -euo pipefail
           if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_KEY_P8_BASE64" ]; then
             echo "Missing ASC_KEY_ID or ASC_KEY_P8_BASE64 repository secret" >&2
             exit 1
           fi
+          WORK="$RUNNER_TEMP/signing"
+          mkdir -p "$WORK"
+          export WORK
           export KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          export BUNDLE_ID_RESOURCE_NAME="$BUNDLE_ID"
+          export PROFILE_NAME="TrainOracle App Store ${GITHUB_RUN_ID}"
           python3 - "$KEY_PATH" <<'PY'
           import base64, os, sys, pathlib
           p = pathlib.Path(sys.argv[1])
@@ -188,10 +186,132 @@ jobs:
           print('App Store Connect key installed:', p.name, p.stat().st_size, 'bytes')
           PY
 
-      - name: Write ExportOptions.plist
+          cat > "$WORK/asc.py" <<'PY'
+          import base64, json, os, subprocess, sys, time, urllib.parse, urllib.request, urllib.error
+          WORK = os.environ['WORK']
+          KEY = os.environ['KEY_PATH']
+          KID = os.environ['ASC_KEY_ID']
+          ISS = os.environ['ASC_ISSUER_ID']
+          BUNDLE_ID = os.environ['BUNDLE_ID_RESOURCE_NAME']
+          PROFILE_NAME = os.environ['PROFILE_NAME']
+
+          def b64(b):
+              return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+
+          def read_len(b, i):
+              l = b[i]; i += 1
+              if l < 0x80:
+                  return l, i
+              n = l & 0x7f
+              return int.from_bytes(b[i:i + n], 'big'), i + n
+
+          def der_to_raw(der):
+              if der[0] != 0x30:
+                  raise SystemExit('Unexpected ECDSA signature')
+              _, i = read_len(der, 1)
+              if der[i] != 0x02:
+                  raise SystemExit('Unexpected ECDSA signature')
+              lr, j = read_len(der, i + 1)
+              r = der[j:j + lr]; j += lr
+              if der[j] != 0x02:
+                  raise SystemExit('Unexpected ECDSA signature')
+              ls, k = read_len(der, j + 1)
+              s = der[k:k + ls]
+              return r.lstrip(b'\x00').rjust(32, b'\x00') + s.lstrip(b'\x00').rjust(32, b'\x00')
+
+          def token():
+              hdr = b64(json.dumps({"alg": "ES256", "kid": KID, "typ": "JWT"}, separators=(',', ':')).encode())
+              now = int(time.time())
+              pl = b64(json.dumps({"iss": ISS, "iat": now, "exp": now + 900, "aud": "appstoreconnect-v1"},
+                                  separators=(',', ':')).encode())
+              msg = (hdr + '.' + pl).encode()
+              raw = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', KEY], input=msg,
+                                   capture_output=True, check=True).stdout
+              return hdr + '.' + pl + '.' + b64(der_to_raw(raw))
+
+          def call(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request('https://api.appstoreconnect.apple.com' + path, data=data, method=method,
+                                           headers={'Authorization': 'Bearer ' + token(),
+                                                    'Content-Type': 'application/json'})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      raw = r.read().decode()
+                      return r.status, (json.loads(raw) if raw.strip() else None)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()
+
+          def create():
+              st, res = call('GET', '/v1/bundleIds?filter%5Bidentifier%5D=' + urllib.parse.quote(BUNDLE_ID))
+              if st != 200 or not res.get('data'):
+                  raise SystemExit('Bundle ID lookup failed: %s %s' % (st, res))
+              bundle_resource = res['data'][0]['id']
+              subprocess.run(['openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes',
+                              '-keyout', WORK + '/dist.key', '-out', WORK + '/dist.csr',
+                              '-subj', '/emailAddress=io.athlete.time@gmail.com/CN=Infinite Opportunity/C=KR'],
+                             check=True, capture_output=True)
+              csr = open(WORK + '/dist.csr').read()
+              st, cert = call('POST', '/v1/certificates', {'data': {'type': 'certificates', 'attributes': {
+                  'certificateType': 'DISTRIBUTION', 'csrContent': csr}}})
+              if st != 201:
+                  raise SystemExit('Certificate creation failed: %s %s' % (st, cert))
+              cid = cert['data']['id']
+              open(WORK + '/dist.cer', 'wb').write(base64.b64decode(cert['data']['attributes']['certificateContent']))
+              open(WORK + '/cert.id', 'w').write(cid)
+              print('distribution certificate', cid, cert['data']['attributes'].get('expirationDate'))
+
+              st, prof = call('POST', '/v1/profiles', {'data': {'type': 'profiles', 'attributes': {
+                  'name': PROFILE_NAME, 'profileType': 'IOS_APP_STORE'},
+                  'relationships': {
+                      'bundleId': {'data': {'type': 'bundleIds', 'id': bundle_resource}},
+                      'certificates': {'data': [{'type': 'certificates', 'id': cid}]}}}})
+              if st != 201:
+                  raise SystemExit('Profile creation failed: %s %s' % (st, prof))
+              a = prof['data']['attributes']
+              open(WORK + '/profile.mobileprovision', 'wb').write(base64.b64decode(a['profileContent']))
+              open(WORK + '/profile.id', 'w').write(prof['data']['id'])
+              open(WORK + '/profile.uuid', 'w').write(a['uuid'])
+              open(WORK + '/profile.name', 'w').write(a['name'])
+              print('provisioning profile', a['uuid'], a['profileState'], a['expirationDate'])
+
+          def delete():
+              for kind, base, f in (('profile', '/v1/profiles/', 'profile.id'),
+                                    ('certificate', '/v1/certificates/', 'cert.id')):
+                  path = os.path.join(WORK, f)
+                  if os.path.exists(path):
+                      st, body = call('DELETE', base + open(path).read().strip())
+                      print('deleted', kind, st, '' if st in (204, 404) else body)
+
+          {'create': create, 'delete': delete}[sys.argv[1]]()
+          PY
+
+          python3 "$WORK/asc.py" create
+
+      - name: Install signing identity and provisioning profile
         shell: bash
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<'PLIST'
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/signing"
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$(cat "$WORK/profile.name")" >> "$GITHUB_ENV"
+          openssl x509 -inform DER -in "$WORK/dist.cer" -out "$WORK/dist.pem"
+          openssl pkcs12 -export -inkey "$WORK/dist.key" -in "$WORK/dist.pem" -out "$WORK/dist.p12" -passout pass:ci
+          security create-keychain -p ci "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p ci "$KEYCHAIN"
+          security import "$WORK/dist.p12" -k "$KEYCHAIN" -P ci -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$WORK/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$(cat "$WORK/profile.uuid").mobileprovision"
+          security find-identity -v -p codesigning "$KEYCHAIN" | tee output/codesign-identities.txt
+          grep -q "Apple Distribution" output/codesign-identities.txt
+
+      - name: Archive and upload configuration
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -201,23 +321,27 @@ jobs:
             <key>destination</key>
             <string>upload</string>
             <key>signingStyle</key>
-            <string>automatic</string>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
             <key>teamID</key>
-            <string>UYF9SW46K7</string>
+            <string>${TEAM_ID}</string>
             <key>uploadSymbols</key>
             <true/>
             <key>manageAppVersionAndBuildNumber</key>
             <false/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_ID}</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
           </dict>
           </plist>
           PLIST
           plutil -lint "$RUNNER_TEMP/ExportOptions.plist"
 
-      - name: Archive with automatic distribution signing
+      - name: Archive with the App Store distribution identity
         shell: bash
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -o pipefail
           mkdir -p output
@@ -227,24 +351,24 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/TrainOracle.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" \
             2>&1 | tee output/archive.log
-          security find-identity -v -p codesigning | tee output/codesign-identities.txt
 
       - name: Verify archived app identity and version
         shell: bash
         run: |
           APP="$RUNNER_TEMP/TrainOracle.xcarchive/Products/Applications/App.app"
           test -d "$APP"
-          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
           SHORT_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
           DECLARED=$(/usr/libexec/PlistBuddy -c "Print :ITSAppUsesNonExemptEncryption" "$APP/Info.plist")
-          printf '%s\n' "bundle=$BUNDLE_ID" "version=$SHORT_VERSION" "build=$BUILD" "exportCompliance=$DECLARED" | tee output/archive-identity.txt
-          test "$BUNDLE_ID" = "io.trainoracle.app"
+          printf '%s\n' "bundle=$BUNDLE" "version=$SHORT_VERSION" "build=$BUILD" "exportCompliance=$DECLARED" | tee output/archive-identity.txt
+          test "$BUNDLE" = "$BUNDLE_ID"
           test "$SHORT_VERSION" = "${{ steps.version.outputs.version }}"
           test "$BUILD" = "${{ steps.version.outputs.build }}"
           test "$DECLARED" = "false"
@@ -263,18 +387,42 @@ jobs:
             -archivePath "$RUNNER_TEMP/TrainOracle.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
-            -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             2>&1 | tee output/export-upload.log
           ls -la "$RUNNER_TEMP/export" | tee output/export-contents.txt
+          touch output/upload-succeeded
+
+      - name: Clean up signing assets
+        if: always()
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          if [ -z "${KEYCHAIN:-}" ] || [ ! -e "$KEYCHAIN" ]; then echo "no keychain to remove"; else
+            security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+            echo "keychain removed"
+          fi
+          if [ -f output/upload-succeeded ]; then
+            echo "upload completed; keeping the certificate and profile"
+          else
+            set +e
+            WORK="$RUNNER_TEMP/signing"
+            export WORK
+            export KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+            export BUNDLE_ID_RESOURCE_NAME="$BUNDLE_ID"
+            export PROFILE_NAME="cleanup"
+            [ -f "$WORK/asc.py" ] && [ -f "$KEY_PATH" ] && python3 "$WORK/asc.py" delete
+            exit 0
+          fi
 
       - name: Remove installed API key
         if: always()
         shell: bash
         run: |
-          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 || true
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP"/signing/dist.key "$RUNNER_TEMP"/signing/dist.p12 || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
