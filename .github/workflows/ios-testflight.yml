@@ -62,7 +62,14 @@ jobs:
       - run: node scripts/generate-assets.mjs
 
       - name: Wrapper-only tests (not original source regression)
-        run: npm test
+        shell: bash
+        env:
+          # macOS $TMPDIR sits under /var, a symlink to /private/var, and the wrapper's
+          # symlink guards reject such fixture roots. Give the fixtures a real path.
+          TMPDIR: ${{ runner.temp }}/tmp
+        run: |
+          mkdir -p "$TMPDIR"
+          npm test
 
       - name: Immutable offline source build
         run: node scripts/prepare-release.mjs --source ../upstream
