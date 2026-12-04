@@ -2,6 +2,8 @@ name: iOS TestFlight (signed archive and App Store Connect upload)
 
 # Manual, separate from mobile-candidate.yml (which stays unsigned/simulator-only).
 # Requires repository secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64.
+# Web bundle is built on Linux (the wrapper refuses non-Linux Node 24.19.0);
+# only the native archive, signing and upload run on macOS.
 
 on:
   workflow_dispatch:
@@ -14,12 +16,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  testflight:
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      TEAM_ID: UYF9SW46K7
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: publisher
@@ -42,8 +41,6 @@ jobs:
           if (release.versionName !== '1.0.0' || release.versionCode !== 2) throw Error('Unexpected pinned version');
           if (release.accountMode !== 'off') throw Error('Account mode must stay off');
           fs.appendFileSync(process.env.GITHUB_OUTPUT, 'sha=' + release.sourceSha + '\n');
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + release.versionName + '\n');
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'build=' + release.versionCode + '\n');
           NODE
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,17 +59,56 @@ jobs:
       - run: node scripts/generate-assets.mjs
 
       - name: Wrapper-only tests (not original source regression)
-        shell: bash
-        env:
-          # macOS $TMPDIR sits under /var, a symlink to /private/var, and the wrapper's
-          # symlink guards reject such fixture roots. Give the fixtures a real path.
-          TMPDIR: ${{ runner.temp }}/tmp
-        run: |
-          mkdir -p "$TMPDIR"
-          npm test
+        run: npm test
 
       - name: Immutable offline source build
         run: node scripts/prepare-release.mjs --source ../upstream
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testflight-web-${{ github.run_id }}
+          path: publisher/www/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 9
+
+  ios:
+    needs: web
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      TEAM_ID: UYF9SW46K7
+    defaults:
+      run:
+        working-directory: publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: publisher
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.19.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: testflight-web-${{ github.run_id }}
+          path: publisher/www
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Read pinned version
+        id: version
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const release = JSON.parse(fs.readFileSync('release-config.json', 'utf8'));
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + release.versionName + '\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'build=' + release.versionCode + '\n');
+          NODE
 
       - name: Generate isolated iOS project (SPM, no signing settings baked in)
         run: node scripts/generate-native.mjs --platform ios
@@ -107,7 +143,7 @@ jobs:
           python3 - "$KEY_PATH" <<'PY'
           import base64, os, sys, pathlib
           p = pathlib.Path(sys.argv[1])
-          raw = os.environ['ASC_KEY_P8_BASE64'].replace('\\r', '').strip()
+          raw = os.environ['ASC_KEY_P8_BASE64'].replace('\r', '').strip()
           data = raw.encode() if raw.startswith('-----BEGIN') else base64.b64decode(raw)
           if b'PRIVATE KEY' not in data:
               raise SystemExit('ASC_KEY_P8_BASE64 is neither a PEM key nor its base64')
@@ -175,8 +211,8 @@ jobs:
           DECLARED=$(/usr/libexec/PlistBuddy -c "Print :ITSAppUsesNonExemptEncryption" "$APP/Info.plist")
           printf '%s\n' "bundle=$BUNDLE_ID" "version=$SHORT_VERSION" "build=$BUILD" "exportCompliance=$DECLARED" | tee output/archive-identity.txt
           test "$BUNDLE_ID" = "io.trainoracle.app"
-          test "$SHORT_VERSION" = "${{ steps.source.outputs.version }}"
-          test "$BUILD" = "${{ steps.source.outputs.build }}"
+          test "$SHORT_VERSION" = "${{ steps.version.outputs.version }}"
+          test "$BUILD" = "${{ steps.version.outputs.build }}"
           test "$DECLARED" = "false"
           codesign -dv --verbose=4 "$APP" > output/app-codesign.txt 2>&1 || true
           grep -E 'Authority|TeamIdentifier' output/app-codesign.txt || true
