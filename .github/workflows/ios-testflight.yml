@@ -197,6 +197,7 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
             2>&1 | tee output/archive.log
           security find-identity -v -p codesigning | tee output/codesign-identities.txt
 
