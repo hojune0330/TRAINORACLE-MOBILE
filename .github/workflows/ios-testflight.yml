@@ -113,6 +113,42 @@ jobs:
       - name: Generate isolated iOS project (SPM, no signing settings baked in)
         run: node scripts/generate-native.mjs --platform ios
 
+      - name: Configure App Store distribution signing in the generated project
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import xcode from 'xcode';
+          import fs from 'node:fs';
+          const path = 'ios/App/App.xcodeproj/project.pbxproj';
+          const project = xcode.project(path);
+          project.parseSync();
+          const configs = project.hash.project.objects.XCBuildConfiguration;
+          let patched = 0;
+          for (const [id, cfg] of Object.entries(configs)) {
+            if (!cfg || id.endsWith('_comment') || !cfg.buildSettings) continue;
+            if (String(cfg.name).replaceAll('"', '') !== 'Release') continue;
+            if (!cfg.buildSettings.PRODUCT_BUNDLE_IDENTIFIER) continue;
+            cfg.buildSettings.CODE_SIGN_STYLE = 'Automatic';
+            cfg.buildSettings.DEVELOPMENT_TEAM = 'UYF9SW46K7';
+            cfg.buildSettings.CODE_SIGN_IDENTITY = '"Apple Distribution"';
+            cfg.buildSettings.PROVISIONING_PROFILE_SPECIFIER = '""';
+            patched += 1;
+          }
+          if (patched !== 1) throw new Error('Expected exactly one App Release configuration, patched ' + patched);
+          fs.writeFileSync(path, project.writeSync());
+          console.log('App Release configuration set to automatic App Store distribution signing');
+          NODE
+
+      - name: Report effective signing settings
+        shell: bash
+        run: |
+          mkdir -p output
+          xcodebuild -project ios/App/App.xcodeproj -target App -configuration Release -showBuildSettings \
+            | grep -E "^ *(CODE_SIGN|DEVELOPMENT_TEAM|PROVISIONING_PROFILE)" | sort -u | tee output/signing-settings.txt
+          grep -qE "CODE_SIGN_IDENTITY = .*Apple Distribution" output/signing-settings.txt
+          grep -qE "DEVELOPMENT_TEAM = UYF9SW46K7" output/signing-settings.txt
+          grep -qE "CODE_SIGN_STYLE = Automatic" output/signing-settings.txt
+
       - name: Verify Xcode 26 and iOS 26 SDK or newer
         shell: bash
         run: |
@@ -195,9 +231,6 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            DEVELOPMENT_TEAM="$TEAM_ID" \
-            CODE_SIGN_STYLE=Automatic \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
             2>&1 | tee output/archive.log
           security find-identity -v -p codesigning | tee output/codesign-identities.txt
 
