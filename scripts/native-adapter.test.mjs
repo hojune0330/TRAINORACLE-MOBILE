@@ -8,10 +8,9 @@ const context = { URL, Blob, Uint8Array, btoa, Map, Set, Promise, globalThis: { 
   Capacitor: { isNativePlatform: () => false }, registerPlugin: name => ({ name }),
   installOfflineHealthBootstrap: () => assert.fail('health preview must not start in this fixture') };
 vm.createContext(context);
-// Only the two inspected static imports are injected. Unknown future imports still fail parsing.
+// Only the inspected document adapter import is injected. Unknown future imports still fail parsing.
 const executableSource = source
   .replace(/^import \{ Capacitor, registerPlugin \} from '@capacitor\/core';\r?\n/m, '')
-  .replace(/^import \{ installOfflineHealthBootstrap \} from '\.\/health-bootstrap\.js';\r?\n/m, '')
   .replace(/\bexport /g, '');
 vm.runInContext(executableSource + '\nglobalThis.api = { MAX_DOCUMENT_BYTES, capabilities, safeDocumentPath, safeExternalURL, validFilename, blobPayload, installAdapter, NativeDocuments };', context);
 const api = context.globalThis.api;
@@ -159,7 +158,7 @@ test('asynchronous PNG export within activation window survives immediate revoke
 });
 
 test('bootstrap dependencies are explicitly injected and future imports are not silently removed', () => {
-  assert.match(source, /^import \{ installOfflineHealthBootstrap \} from '\.\/health-bootstrap\.js';/m);
+  assert.doesNotMatch(source, /installOfflineHealthBootstrap/); // the health entry is in the app module graph
   assert.doesNotMatch(executableSource, /^import /m);
   assert.throws(() => vm.runInContext('import unknown from "unreviewed";\n' + executableSource, context), /import statement/);
 });

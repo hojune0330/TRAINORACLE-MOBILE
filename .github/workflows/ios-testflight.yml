@@ -39,7 +39,7 @@ jobs:
           if (release.sourceRepository !== 'hojune0330/TRAINORACLE') throw Error('Pinned source repository required');
           if (!/^[a-f0-9]{40}$/.test(release.sourceSha)) throw Error('Pinned source SHA required');
           if (release.appId !== 'io.trainoracle.app') throw Error('Unexpected application ID');
-          if (release.versionName !== '1.0.0' || release.versionCode !== 2) throw Error('Unexpected pinned version');
+          if (release.versionName !== '1.0.0' || release.versionCode !== 4) throw Error('Unexpected pinned version');
           if (release.accountMode !== 'off') throw Error('Account mode must stay off');
           fs.appendFileSync(process.env.GITHUB_OUTPUT, 'sha=' + release.sourceSha + '\n');
           NODE
@@ -109,7 +109,7 @@ jobs:
           import fs from 'node:fs';
           const release = JSON.parse(fs.readFileSync('release-config.json', 'utf8'));
           fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + release.versionName + '\n');
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'build=' + Math.max(Number(release.versionCode) + 1, 3) + '\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'build=' + release.versionCode + '\n');
           NODE
 
       - name: Generate isolated iOS project with HealthKit (SPM, no signing settings baked in)

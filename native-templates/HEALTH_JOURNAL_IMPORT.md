@@ -2,10 +2,10 @@
 
 ## 상태
 
-- 새 `web-adapter/health-journal-import.js`는 계정 OFF 후보 전용 저장기다. 모듈을 bootstrap에 등록하지 않았고, 기본 경로에서 건강 조회·저장을 자동 호출하지 않는다.
-- 일지 저장소를 **직접 수정하지 않는다.** 부모(앱 빌드)가 넘긴 포트 `journal.entries()/save()/update()`로만 일지를 읽고 쓴다. localStorage·색인·네트워크·DOM·로그를 이 모듈이 만지지 않는다(정적 검사로 확인).
-- 미리보기에서 저장 단추를 쓰려면 `installOfflineHealthPreview(env, { ..., saveRow })`에 이 저장기의 `saveRow`를 넘긴다. 옵션이 없으면 미리보기는 지금처럼 읽기 전용이고 DOM도 이전과 같다.
-- **남은 한 가지:** 앱 번들이 자기 일지 저장소(`loadEntries`·`saveEntry`·`updateEntry`)를 이 어댑터에 넘겨주는 연결이 아직 없다. 그 포트를 넘기는 일은 원본 `hojune0330/TRAINORACLE` 쪽 변경(예: 네이티브 브리지가 bootstrap에 `journal` 포트를 주입)이며, 이 저장소에서는 대역 포트로만 검증했다. 포트가 없으면 저장 단추도 설치되지 않는다.
+- `--offline-health-preview`를 명시한 계정 OFF 후보 빌드에만 저장 단추가 붙는다. 기본 빌드에는 건강 기록 기능을 넣지 않는다. 조회나 저장을 자동으로 호출하지 않는다.
+- 고정 버전의 웹 앱을 수정하지 않고, 빌드 중 앱의 같은 모듈 그래프에서 `loadEntriesForPlanSafety` · `saveEntry` · `updateEntryPreservingMemo`를 저장 포트로 전달한다. 별도 일지 DB, 서버 전송, 전역 쓰기 함수는 없다.
+- Apple 건강 또는 Android 헬스 커넥트에서 읽은 달리기를 고르고 같은 행의 버튼을 한 번 더 누르면 **이 기기의 일지** 한 건으로 저장한다. 애플·삼성의 원본에는 쓰지 않는다. 선택한 기록 한 건을 저장하는 기능이지 자동 동기화가 아니다.
+- 새로 저장하는 네이티브 경로는 기존 지문으로 결정적 일지 ID를 만든다. 연결표 없이 일지 자체를 읽어 중복을 판별하고 저장 직후 다시 읽어 확인한다. 재시도는 사용자 메모나 수치를 덮어쓰지 않는다. 앱을 지우거나 원본 일지를 직접 지웠다면 같은 기록을 다시 저장할 수 있다. 다른 제공자가 복사해 만든 ID까지 자동으로 합치지는 않는다.
 
 ## 포트 계약
 
@@ -40,7 +40,7 @@ saver.saveRow(row);              // 위 둘을 한 번에. 예외 없이 { ok, s
 - 출처: 가져온 필드는 `{ provenance: 'DERIVED', derivedFrom: ['import:provider-activity'], derivationRuleId: 'HEALTH_PROVIDER_ACTIVITY_V1' }`. 앱의 `EXTERNAL_DERIVATION_INPUTS`에 이미 있는 토큰이며, 파일 가져오기(`import:activity-file`)와 섞지 않는다. 등록된 파생 규칙이 아니므로 통계·추이 입력에서는 제외되고 일지에서는 "가져옴"으로 보인다. 비어 있는 값은 `MISSING`.
 - 사용자가 쓴 텍스트, 원본 건강 식별자(UUID·recordId), 메모, 신체 부위 기록은 일지에 넣지 않는다.
 
-## 중복 방지
+## 선택 사항: 기존 일지에 붙이기용 연결표
 
 - 같은 기록 키는 iOS `apple-healthkit:<uuid>`(소문자 정규화), Android `health-connect:<sourcePackage>:<sourceRecordId>`다. 같은 recordId라도 출처 패키지가 다르면 다른 기록이다.
 - 기록→일지 연결표는 부모가 준 `links`에만 남기고, 원본 식별자 대신 64비트 지문(FNV-1a 두 갈래)만 저장한다. 지문 충돌 확률은 이 규모에서 무시할 수 있지만 암호학적 보장은 아니며, 연결표를 읽지 못하면(손상·저장소 거부) **중복을 확인할 수 없으므로 저장하지 않는다.**
@@ -68,4 +68,4 @@ node --test tests/health-journal-import.test.mjs
 
 - 대역 일지 포트로 앱 저장 관문의 이 경로에 해당하는 부분(스키마 필드·메모 목적·출처 필드·`savedAt` 조건)을 옮겨 검사한다. zod 스키마 전체나 실제 앱 저장소의 실행을 대신하지 않는다.
 - 검사 항목: 초안 값과 표기, 거리 없음/0m/느린 페이스, 플랫폼·출처 불일치, 변조 DTO, 승인 없는 저장 없음, 재선택 중복 방지, 대소문자 UUID, 출처 패키지 구분, 사라진 일지 정리, 저장 거절·포트 예외, 확인 후 목록 변경, 연결표 상한·손상·쓰기 실패, 새 일지 저장 시 기존 메모·스티커 불변, 붙이기 보존·거절, 미리보기 두 번 누르기·닫기·실패 문구, 저장기의 정적 경계.
-- 실제 기기·HealthKit/Health Connect 권한·실데이터·앱 번들 왕복·OS lifecycle은 검증하지 않았다. 앱 일지 포트 연결 전에는 이 기능이 앱에서 동작한다고 말하지 않는다.
+- `node scripts/check-native-journal-browser.mjs <번들 경로>`는 격리된 Chromium에서 가상 Android 기록 선택 → 수동 2회 확인 → 실제 일지 저장 → 새로고침 → 재선택 시 1건 유지까지 검사한다. 필요하면 `CHROMIUM_PATH`로 브라우저 실행파일을 지정한다. 실제 기기·OS 권한·개인의 건강 데이터·TestFlight·Play 배포는 별도 검증이 필요하다.
