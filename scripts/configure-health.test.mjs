@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createHealthPlan, transformHealthBridge, configureHealthXcode, validateHealthQuery, HEALTH_SOURCE, HEALTH_CONSUMER_PLIST_KEYS } from './configure-health.mjs';
+import { createHealthPlan, transformHealthBridge, configureHealthXcode, validateHealthQuery, HEALTH_SOURCE, HEALTH_CONSUMER_PLIST_KEYS, HEALTH_UPDATE_USAGE } from './configure-health.mjs';
 const bridge = 'override func capacitorDidLoad() {\n bridge?.registerPluginInstance(NativeDocumentsPlugin())\n}';
 const fixture = () => ({ hash: { project: { objects: {
  PBXNativeTarget: { T: { name: 'App', buildConfigurationList: 'L', buildPhases: [{ value: 'S' }] } },
@@ -16,7 +16,7 @@ test('default OFF leaves inputs unchanged', () => {
 });
 test('nonboolean opt-in rejected', () => { for (const enabled of ['true', 1, null]) assert.throws(() => createHealthPlan({ enabled })); });
 test('opt-in read-only entitlement purpose and source', () => {
- const p = createHealthPlan({ enabled: true, bridgeSource: bridge }); assert.equal(p.info.MinimumOSVersion, '16.0'); assert.ok(p.info.NSHealthShareUsageDescription); assert.equal(p.info.NSHealthUpdateUsageDescription, undefined); assert.deepEqual(p.entitlements, { 'com.apple.developer.healthkit': true }); assert.deepEqual(p.sources, [HEALTH_SOURCE]); assert.equal(p.generatedFiles.length, 2); assert.equal(p.reviewStatus, 'UNREVIEWED'); assert.equal(p.consumerIntegrationReviewed, false); assert.equal(p.healthDataGate, 'CONTEXT_CONSUMER_NOT_INTEGRATED');
+ const p = createHealthPlan({ enabled: true, bridgeSource: bridge }); assert.equal(p.info.MinimumOSVersion, '16.0'); assert.ok(p.info.NSHealthShareUsageDescription); assert.equal(p.info.NSHealthUpdateUsageDescription, HEALTH_UPDATE_USAGE); assert.deepEqual(p.entitlements, { 'com.apple.developer.healthkit': true }); assert.deepEqual(p.sources, [HEALTH_SOURCE]); assert.equal(p.generatedFiles.length, 2); assert.equal(p.reviewStatus, 'UNREVIEWED'); assert.equal(p.consumerIntegrationReviewed, false); assert.equal(p.healthDataGate, 'CONTEXT_CONSUMER_NOT_INTEGRATED');
 });
 test('registration once and OFF identity', () => { assert.equal(transformHealthBridge(bridge), bridge); const patched = transformHealthBridge(bridge, { enabled: true }); assert.equal(patched.match(/NativeHealthPlugin/g).length, 1); assert.throws(() => transformHealthBridge(patched, { enabled: true })); assert.throws(() => transformHealthBridge('unknown', { enabled: true })); });
 test('preexisting entitlements/purpose rejected', () => { for (const args of [{ entitlements: { x: true } }, { info: { NSHealthShareUsageDescription: 'old' } }, { info: { MinimumOSVersion: '15.0' } }]) assert.throws(() => createHealthPlan({ enabled: true, bridgeSource: bridge, ...args })); });

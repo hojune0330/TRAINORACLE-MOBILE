@@ -106,7 +106,7 @@ test('iOS compiled membership, exact entitlement path, plist and bridge applied'
   const root = await fixture(t, 'ios'), project = projectFixture();
   const result = await generateHealthCandidate(opts(root, 'ios'), { generateNative: runner(root, 'ios'), plist: { parse: JSON.parse, build: JSON.stringify }, loadProject: () => project });
   assert.equal(result.modifiedFiles.length, 5);
-  const info = JSON.parse(await readFile(join(root, 'ios/App/App/Info.plist'), 'utf8')); assert.ok(info.NSHealthShareUsageDescription); assert.equal(info.NSHealthUpdateUsageDescription, undefined);
+  const info = JSON.parse(await readFile(join(root, 'ios/App/App/Info.plist'), 'utf8')); assert.ok(info.NSHealthShareUsageDescription); assert.ok(info.NSHealthUpdateUsageDescription);
   const ent = JSON.parse(await readFile(join(root, 'ios/App/App/TrainOracleHealth.entitlements'), 'utf8')); assert.deepEqual(ent, { 'com.apple.developer.healthkit': true });
   for (const c of Object.values(project.hash.project.objects.XCBuildConfiguration)) assert.equal(c.buildSettings.CODE_SIGN_ENTITLEMENTS, '"App/TrainOracleHealth.entitlements"');
   assert.match(await readFile(join(root, 'ios/App/App/NativeBridgeViewController.swift'), 'utf8'), /NativeHealthPlugin/);

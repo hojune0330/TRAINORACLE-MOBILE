@@ -4,6 +4,9 @@ export const HEALTH_ENTITLEMENTS_PATH = 'App/TrainOracleHealth.entitlements';
 export const HEALTH_CONSUMER_PLIST_KEYS = Object.freeze({ integrated: 'TrainOracleHealthOfflineConsumerIntegrated', accountMode: 'TrainOracleAccountMode' });
 export const HEALTH_CONSUMER_MODE = 'offline-preview';
 export const HEALTH_USAGE = '선택한 최근 달리기의 날짜, 운동 시간, 거리를 읽어 미검토 가져오기 후보로 표시합니다. 기존 기록을 자동 변경하거나 건강 데이터에 쓰지 않습니다.';
+// HealthKit's requestAuthorization(toShare:read:) API makes App Store Connect require
+// NSHealthUpdateUsageDescription even when the share set is empty (no write access requested).
+export const HEALTH_UPDATE_USAGE = '현재 버전은 건강 데이터를 쓰지 않습니다. 읽기 권한을 요청하는 HealthKit 기능에서 함께 표시되는 쓰기 권한 안내입니다.';
 const clone = x => structuredClone(x);
 function optIn(enabled) {
   if (typeof enabled !== 'boolean') throw new Error('HealthKit enabled must be an explicit boolean');
@@ -32,6 +35,7 @@ export function createHealthPlan({ enabled = false, consumerIntegrated = false, 
   if (sources.includes(HEALTH_SOURCE)) throw new Error('Health source already present');
   plan.bridgeSource = transformHealthBridge(bridgeSource, { enabled: true });
   plan.info.NSHealthShareUsageDescription = HEALTH_USAGE;
+  plan.info.NSHealthUpdateUsageDescription = HEALTH_UPDATE_USAGE;
   plan.info.MinimumOSVersion = '16.0';
   if (invocationEnabled) {
     plan.info[HEALTH_CONSUMER_PLIST_KEYS.integrated] = true;
