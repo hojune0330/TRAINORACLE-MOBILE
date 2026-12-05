@@ -209,7 +209,7 @@ const FAILED_MESSAGE = '일지를 저장하지 못했습니다. 기기 저장 �
 const LINK_LOST_MESSAGE = '일지 1건을 저장했습니다. 다만 같은 기록을 다시 고르면 중복이 생길 수 있어요.';
 
 export function createHealthJournalSaver({ journal, links = null, platform, now = () => Date.now(),
-  newEntryId = defaultEntryId, dateOf = deviceDate, maxLinks = HEALTH_JOURNAL_LINK_LIMIT } = {}) {
+  newEntryId = defaultEntryId, dateOf = deviceDate, maxLinks = HEALTH_JOURNAL_LINK_LIMIT, stableNewIds = false } = {}) {
   if (!journal || typeof journal !== 'object' || ['entries', 'save', 'update'].some(name => typeof journal[name] !== 'function')) fail('INVALID_JOURNAL_PORT');
   if (links !== null && (typeof links !== 'object' || typeof links.get !== 'function' || typeof links.set !== 'function')) fail('INVALID_LINK_PORT');
   if (!['ios', 'android'].includes(platform)) fail('INVALID_PLATFORM');
@@ -263,6 +263,15 @@ export function createHealthJournalSaver({ journal, links = null, platform, now 
     const record = readRow(row, platform);
     const key = healthRecordFingerprint(record.identity);
     const entries = readEntries();
+    // The native SAVE_NEW path has one durable transaction: the journal itself.
+    // Repeat after a crash, eviction or restart finds the same id without a second write.
+    const stableId = stableNewIds ? 'native-' + platform + '-' + key : null;
+    const saved = stableId && entries.find(entry => entry.id === stableId);
+    if (saved) {
+      const prepared = Object.freeze({status:'already-saved', key, entryId:stableId, date:saved.date, suspects:Object.freeze([]), message:ALREADY_MESSAGE});
+      plans.add(prepared);
+      return prepared;
+    }
     const list = linkList();
     const linked = list.find(link => link.key === key);
     if (linked) {
@@ -274,7 +283,7 @@ export function createHealthJournalSaver({ journal, links = null, platform, now 
       }
       saveLinks(list.filter(link => link.key !== key)); // 사라진 일지의 연결표만 정리한다.
     }
-    const entryId = freshId(entries);
+    const entryId = stableId ?? freshId(entries);
     const draft = buildHealthJournalEntry(row, { platform, entryId, savedAt: nextStamp(), dateOf });
     const suspects = Object.freeze(entries
       .filter(entry => entry.kind === 'post-session' && entry.date === draft.date && looksLikeSameRun(entry, draft))
@@ -334,7 +343,13 @@ export function createHealthJournalSaver({ journal, links = null, platform, now 
     }
     try { result = journal.save(prepared.draft); } catch { result = null; }
     if (!result || result.ok !== true) return { ok: false, status: 'save-rejected', suspects: 0, linkRecorded: false, message: FAILED_MESSAGE };
-    const recorded = recordLink([...entries, prepared.draft], prepared);
+    // Confirm canonical readback; a failed read is retryable under the same id.
+    if (stableNewIds) {
+      let verified = false;
+      try { verified = readEntries().some(entry => entry.id === prepared.entryId); } catch {}
+      if (!verified) return {ok:false, status:'unverified-save', suspects:0, linkRecorded:false, message:FAILED_MESSAGE};
+    }
+    const recorded = stableNewIds || recordLink([...entries, prepared.draft], prepared);
     return { ok: true, status: 'saved', entryId: prepared.draft.id, suspects: prepared.suspects.length, linkRecorded: recorded,
       message: recorded ? messageFor({ ok: true, status: 'saved', suspects: prepared.suspects.length }) : LINK_LOST_MESSAGE };
   }

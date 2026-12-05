@@ -10,9 +10,9 @@ const config=JSON.parse(await readFile(join(root,'release-config.json'),'utf8'))
 if(config.sourceSha!==SOURCE_SHA || config.storeUploadEnabled!==false || config.signingConfigured!==false) throw Error('Candidate-only release configuration required');
 const www=join(root,'www');
 await mkdir(www,{recursive:true});
-const receipt=await prepareWeb({sourceRoot:resolve(buildOptions.source),outputDir:www,sourceSha:SOURCE_SHA});
+const receipt=await prepareWeb({sourceRoot:resolve(buildOptions.source),outputDir:www,sourceSha:SOURCE_SHA,nativeHealthJournal:buildOptions.offlineHealthPreview});
 await mkdir(join(www,'native'),{recursive:true});
-await build({entryPoints:[join(root,'web-adapter/bootstrap.js')],outfile:join(www,'native/bootstrap.js'),bundle:true,format:'iife',platform:'browser',target:['safari16','chrome120'],define:{__TRAINORACLE_OFFLINE_HEALTH_PREVIEW__:JSON.stringify(buildOptions.offlineHealthPreview)},minify:true,sourcemap:false,legalComments:'eof'});
+await build({entryPoints:[join(root,'web-adapter/bootstrap.js')],outfile:join(www,'native/bootstrap.js'),bundle:true,format:'iife',platform:'browser',target:['safari16','chrome120'],minify:true,sourcemap:false,legalComments:'eof'});
 const healthPreviewConfig = createOfflineHealthBuildConfig({enabled:buildOptions.offlineHealthPreview,accountMode:config.accountMode,sourceSha:SOURCE_SHA});
 await writeFile(join(www,'native/health-preview-config.json'),JSON.stringify(healthPreviewConfig));
 let html=await readFile(join(www,'index.html'),'utf8');

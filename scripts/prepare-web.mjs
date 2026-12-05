@@ -274,7 +274,7 @@ export function runCommand(command, args, options) {
   return { status: result.status, stdout: options.capture ? result.stdout || '' : '' };
 }
 
-export async function prepareWeb({ sourceRoot, outputDir, sourceSha }, { runCommand: run = runCommand, runtime = { platform: process.platform, node: process.versions.node }, inheritedEnv = process.env, wrapperRoot = WRAPPER_ROOT } = {}) {
+export async function prepareWeb({ sourceRoot, outputDir, sourceSha, nativeHealthJournal = false }, { runCommand: run = runCommand, runtime = { platform: process.platform, node: process.versions.node }, inheritedEnv = process.env, wrapperRoot = WRAPPER_ROOT } = {}) {
   assertSourceSha(sourceSha);
   if (runtime.platform !== 'linux' || runtime.node !== '24.19.0') throw new Error('Mobile build requires Linux Node 24.19.0');
   const paths = await assertOutputDirectory(sourceRoot, outputDir, { wrapperRoot });
@@ -304,7 +304,8 @@ export async function prepareWeb({ sourceRoot, outputDir, sourceSha }, { runComm
   await assertGitState();
   await buildStep('npm', ['ci']);
   await buildStep(process.execPath, ['scripts/validate-hosted-release-env.mjs']);
-  await buildStep('npm', ['run', 'build', '--', '--base', '/', '--outDir', out]);
+  const configArgs = nativeHealthJournal === true ? ['--config', join(WRAPPER_ROOT, 'scripts/mobile-health-vite.config.mjs')] : [];
+  await buildStep('npm', ['run', 'build', '--', '--base', '/', '--outDir', out, ...configArgs]);
   const after = await snapshotSource(source);
   assertSourceUnchanged(before, after);
   // Never remove or clean source/public/dist. The caller supplies an empty www.

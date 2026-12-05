@@ -469,3 +469,37 @@ test('초안은 사용자가 쓴 텍스트나 원본 식별자를 담지 않는�
   assert.equal(entry.memo, '');
   assert.equal(entry.bodyPartMetadata, undefined);
 });
+test('canonical ids survive restarts and index loss without touching the existing journal content', () => {
+  for (const [platform, row] of [['ios', iosRow()], ['android', androidRow()]]) {
+    const journal = fakeJournal();
+    const boot = () => createHealthJournalSaver({journal:journal.port, platform, stableNewIds:true});
+    const first = boot().saveRow(row);
+    assert.equal(first.status, 'saved');
+    const existing = journal.entries[0];
+    existing.memo = 'synthetic personal note';
+    existing.title = 'user title';
+    existing.rpe = 6;
+    const before = structuredClone(existing);
+    const second = boot().saveRow(row);
+    assert.equal(second.status, 'already-saved');
+    assert.equal(second.entryId, first.entryId);
+    assert.deepEqual(journal.entries,[before]);
+    assert.equal(journal.writes.length, 1);
+  }
+});
+test('competing confirmations or a failed post-write read never insert a second journal', () => {
+  const journal=fakeJournal();
+  const start=()=>createHealthJournalSaver({platform:'ios', journal:journal.port, stableNewIds:true});
+  const a=start(), b=start(), pa=a.plan(iosRow()), pb=b.plan(iosRow());
+  assert.equal(pa.entryId,pb.entryId);
+  assert.equal(a.commit(pa).status,'saved');
+  assert.equal(b.commit(pb).status,'stale-plan');
+  assert.equal(b.saveRow(iosRow()).status,'already-saved');
+  assert.equal(journal.writes.length,1);
+  const recovered=fakeJournal(); let failRead=false;
+  const port={...recovered.port,entries(){if(failRead)throw Error('transient');return recovered.port.entries();},save(entry){const result=recovered.port.save(entry);failRead=true;return result;}};
+  const attempt=()=>createHealthJournalSaver({journal:port,platform:'ios',stableNewIds:true}).saveRow(iosRow());
+  assert.equal(attempt().status,'unverified-save');
+  failRead=false;
+  assert.equal(attempt().status,'already-saved');assert.equal(recovered.writes.length,1);
+});
