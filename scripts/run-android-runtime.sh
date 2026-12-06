@@ -88,9 +88,11 @@ timeout 15 "$ADB" -s "$SERIAL" shell input keyevent 82 >/dev/null
 timeout 90 "$ADB" -s "$SERIAL" install "$APK"
 launch_and_forward() {
   local component pid socket deadline
-  component="$(timeout 15 "$ADB" -s "$SERIAL" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PACKAGE" | tr -d '\r' | tail -n 1)"
-  [[ "$component" == "$PACKAGE/"* && "$component" != *' '* ]] || { echo 'Cannot resolve installed package launcher' >&2; return 1; }
-  timeout 30 "$ADB" -s "$SERIAL" shell am start -W -n "$component" >/dev/null
+  if [[ "${1:-}" != already-started ]]; then
+    component="$(timeout 15 "$ADB" -s "$SERIAL" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PACKAGE" | tr -d '\r' | tail -n 1)"
+    [[ "$component" == "$PACKAGE/"* && "$component" != *' '* ]] || { echo 'Cannot resolve installed package launcher' >&2; return 1; }
+    timeout 30 "$ADB" -s "$SERIAL" shell am start -W -n "$component" >/dev/null
+  fi
   deadline=$((SECONDS + 60))
   while (( SECONDS < deadline )); do
     pid="$(timeout 5 "$ADB" -s "$SERIAL" shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')" || pid=''
@@ -117,6 +119,41 @@ launch_and_forward
 timeout 150 node scripts/android-runtime-probe.mjs --phase read
 capture_screen
 printf '%s\n' 'Installed Android WebView runtime and same-APK persistence probes passed.'
+if [[ "${TRAINORACLE_ONLINE_OAUTH_SMOKE:-}" == true ]]; then
+  OAUTH_WAKE='io.trainoracle.app://oauth/return'
+  timeout 10 "$ADB" -s "$SERIAL" shell am force-stop "$PACKAGE"
+  timeout 10 "$ADB" -s "$SERIAL" forward --remove tcp:9222
+  timeout 30 "$ADB" -s "$SERIAL" shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$OAUTH_WAKE" > "$ROOT/output/android-oauth-cold-resolver.txt"
+  grep -Fq "Activity: $PACKAGE/" "$ROOT/output/android-oauth-cold-resolver.txt"
+  launch_and_forward already-started
+  TRAINORACLE_SMOKE_ADB="$ADB" TRAINORACLE_SMOKE_WAKE="$OAUTH_WAKE" timeout 90 node --input-type=module <<'NODE'
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { _android } from 'playwright-core';
+import { connectNativePage } from './scripts/android-runtime-probe.mjs';
+const { TRAINORACLE_SMOKE_ADB: adb, TRAINORACLE_SMOKE_WAKE: wake, TRAINORACLE_ANDROID_SERIAL: serial, TRAINORACLE_ANDROID_PID: coldPid } = process.env;
+const { page, browser } = await connectNativePage(_android);
+try {
+  await page.waitForFunction(() => Boolean(window.trainOracleOAuth && window.Capacitor?.Plugins.App), null, { timeout: 30_000 });
+  const launch = await page.evaluate(() => window.Capacitor.Plugins.App.getLaunchUrl());
+  if (launch?.url !== wake) throw new Error('Cold App plugin did not expose the exact credential-free wake URL');
+  await page.evaluate(() => {
+    window.addEventListener('trainoracle:oauth-resume', () => { window.__trainOracleSmokeWakeObserved = true; }, { once: true });
+  });
+  const result = execFileSync(adb, ['-s', serial, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW',
+    '-c', 'android.intent.category.BROWSABLE', '-d', wake], { timeout: 30_000, encoding: 'utf8' });
+  writeFileSync('output/android-oauth-warm-resolver.txt', result);
+  const warmPid = execFileSync(adb, ['-s', serial, 'shell', 'pidof', 'io.trainoracle.app.debug'], { timeout: 5_000, encoding: 'utf8' }).trim();
+  if (warmPid !== coldPid) throw new Error('Warm OAuth intent replaced app process');
+  await page.waitForFunction(() => window.__trainOracleSmokeWakeObserved === true, null, { timeout: 15_000 });
+  writeFileSync('output/native-android-oauth-smoke.json', JSON.stringify({ coldIntentResolved: true, coldLaunchUrlObserved: true,
+    warmIntentResolved: true, warmResumeEventObserved: true, physicalDeviceVerified: false }) + '\n');
+} finally {
+  await browser.close();
+}
+NODE
+  exit 0
+fi
 # Status-only health ingress check; never requests permission or reads workout records.
 timeout 150 node scripts/android-health-preview-smoke.mjs
 # Separate native UI/store-asset and actual empty-journal JSON export checks, not source regression.
