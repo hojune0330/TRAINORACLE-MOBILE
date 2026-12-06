@@ -8,6 +8,14 @@ name: iOS TestFlight (signed archive and App Store Connect upload)
 
 on:
   workflow_dispatch:
+    inputs:
+      online_oauth:
+        description: Build the separately pinned online OAuth candidate
+        type: boolean
+        default: false
+      online_build_number:
+        description: Unused App Store Connect build number for the online OAuth candidate
+        type: string
 
 permissions:
   contents: read
@@ -32,6 +40,8 @@ jobs:
       - name: Resolve the pinned release source
         id: source
         shell: bash
+        env:
+          ONLINE_OAUTH: ${{ inputs.online_oauth }}
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
@@ -41,7 +51,9 @@ jobs:
           if (release.appId !== 'io.trainoracle.app') throw Error('Unexpected application ID');
           if (release.versionName !== '1.0.0' || release.versionCode !== 4) throw Error('Unexpected pinned version');
           if (release.accountMode !== 'off') throw Error('Account mode must stay off');
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'sha=' + release.sourceSha + '\n');
+          const sourceSha = process.env.ONLINE_OAUTH === 'true' ? release.onlineOAuthSourceSha : release.sourceSha;
+          if (!/^[a-f0-9]{40}$/.test(sourceSha)) throw Error('Exact source pin required for selected profile');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'sha=' + sourceSha + '\n');
           NODE
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +75,26 @@ jobs:
         run: npm test
 
       - name: Immutable offline source build
+        if: ${{ !inputs.online_oauth }}
         run: node scripts/prepare-release.mjs --source ../upstream --offline-health-preview
+
+      - name: Immutable online OAuth source build
+        if: inputs.online_oauth
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_ACCOUNT_PUBLIC_ENABLED: ${{ vars.VITE_ACCOUNT_PUBLIC_ENABLED }}
+          VITE_KILL_ACCOUNT: ${{ vars.VITE_KILL_ACCOUNT }}
+          VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED: ${{ vars.VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED }}
+          VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION: ${{ vars.VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION }}
+          VITE_PASSWORD_AUTH_ENABLED: ${{ vars.VITE_PASSWORD_AUTH_ENABLED }}
+          VITE_PASSWORD_AUTH_OPERATIONS_APPROVED: ${{ vars.VITE_PASSWORD_AUTH_OPERATIONS_APPROVED }}
+          VITE_KILL_PASSWORD_AUTH: ${{ vars.VITE_KILL_PASSWORD_AUTH }}
+          VITE_FEATURE_ACCOUNT_JOURNAL: ${{ vars.VITE_FEATURE_ACCOUNT_JOURNAL }}
+          VITE_KILL_ACCOUNT_JOURNAL: ${{ vars.VITE_KILL_ACCOUNT_JOURNAL }}
+          VITE_FEATURE_GARMIN_INTEGRATION: ${{ vars.VITE_FEATURE_GARMIN_INTEGRATION }}
+          VITE_KILL_GARMIN_INTEGRATION: ${{ vars.VITE_KILL_GARMIN_INTEGRATION }}
+        run: node scripts/prepare-release.mjs --source ../upstream --online-oauth
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -104,21 +135,35 @@ jobs:
       - name: Read pinned version
         id: version
         shell: bash
+        env:
+          ONLINE_OAUTH: ${{ inputs.online_oauth }}
+          ONLINE_BUILD_NUMBER: ${{ inputs.online_build_number }}
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           const release = JSON.parse(fs.readFileSync('release-config.json', 'utf8'));
           fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + release.versionName + '\n');
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'build=' + release.versionCode + '\n');
+          const build = process.env.ONLINE_OAUTH === 'true' ? process.env.ONLINE_BUILD_NUMBER : String(release.versionCode);
+          if (!/^[1-9][0-9]{0,8}$/.test(build) || (process.env.ONLINE_OAUTH === 'true' && Number(build) <= release.versionCode)) throw Error('Select an unused build number greater than the offline release build');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'build=' + build + '\n');
           NODE
 
       - name: Generate isolated iOS project with HealthKit (SPM, no signing settings baked in)
+        if: ${{ !inputs.online_oauth }}
         run: |
           node scripts/generate-health-candidate.mjs --enable-health --platform ios --enable-offline-preview
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.build }}" ios/App/App/Info.plist
 
+      - name: Generate isolated iOS OAuth project
+        if: inputs.online_oauth
+        run: |
+          node scripts/generate-native.mjs --platform ios --online-oauth
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.version.outputs.build }}" ios/App/App/Info.plist
+
       - name: Configure App Store distribution signing in the generated project
         shell: bash
+        env:
+          APP_BUILD_NUMBER: ${{ steps.version.outputs.build }}
         run: |
           node --input-type=module <<'NODE'
           import xcode from 'xcode';
@@ -135,6 +180,7 @@ jobs:
             cfg.buildSettings.CODE_SIGN_STYLE = 'Manual';
             cfg.buildSettings.DEVELOPMENT_TEAM = 'UYF9SW46K7';
             cfg.buildSettings.CODE_SIGN_IDENTITY = '"Apple Distribution"';
+            cfg.buildSettings.CURRENT_PROJECT_VERSION = process.env.APP_BUILD_NUMBER;
             patched += 1;
           }
           if (patched !== 1) throw new Error('Expected exactly one App Release configuration, patched ' + patched);
