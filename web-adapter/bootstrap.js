@@ -1,4 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { App } from '@capacitor/app';
+import { installNativeOAuth } from './native-oauth.js';
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 export const NativeDocuments = registerPlugin('NativeDocuments');
 const TYPES = new Set(['application/json', 'image/png']);
@@ -112,5 +114,8 @@ if (typeof window !== 'undefined') {
   window.__NATIVE_CAPABILITIES__ = capabilities(window);
   if (Capacitor.isNativePlatform()) {
     installAdapter(window, NativeDocuments);
+    if (typeof __TRAINORACLE_ONLINE_OAUTH__ !== 'undefined' && __TRAINORACLE_ONLINE_OAUTH__) {
+      installNativeOAuth(window, App, NativeDocuments);
+    }
   }
 }

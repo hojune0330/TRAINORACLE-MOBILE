@@ -3,11 +3,13 @@ import { readdir, readFile, writeFile, lstat, realpath } from 'node:fs/promises'
 import { resolve, join, dirname, relative, isAbsolute, parse } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { ONLINE_OAUTH, PUBLIC_KEY_RECEIPT, isSupabasePublicClientKey, onlineEnvironmentOverrides, onlineProjectOrigin } from './online-oauth-config.mjs';
 
 // One immutable release pin shared by checkout, build, receipt and verification.
 const releaseConfig = JSON.parse(await readFile(new URL('../release-config.json', import.meta.url), 'utf8'));
 if (releaseConfig.sourceRepository !== 'hojune0330/TRAINORACLE' || !/^[a-f0-9]{40}$/.test(releaseConfig.sourceSha)) throw new Error('Invalid pinned source configuration');
 export const SOURCE_SHA = releaseConfig.sourceSha;
+export const ONLINE_SOURCE_SHA = releaseConfig.onlineOAuthSourceSha;
 export const SOURCE_REPOSITORY = 'hojune0330/TRAINORACLE';
 export const WRAPPER_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const RECEIPT_FILE = 'trainoracle-mobile-receipt.json';
@@ -23,8 +25,17 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const stable = value => JSON.stringify(value);
 const contains = (parent, child) => { const rel = relative(parent, child); return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + (process.platform === 'win32' ? '\\' : '/'))); };
 
-export function assertSourceSha(sha) {
-  if (sha !== SOURCE_SHA) throw new Error('The exact pinned source SHA is required');
+export function onlineBuildSteps(outputDir) {
+  return [
+    ['node_modules/typescript/bin/tsc', '--noEmit'],
+    ['node_modules/vite/bin/vite.js', 'build', '--emptyOutDir=false', '--base', '/', '--outDir', outputDir],
+    ['scripts/stamp-service-worker.mjs', outputDir],
+  ];
+}
+
+export function assertSourceSha(sha, accountMode = 'off') {
+  if (!['off', ONLINE_OAUTH].includes(accountMode) || !/^[a-f0-9]{40}$/.test(sha) ||
+      sha !== (accountMode === ONLINE_OAUTH ? ONLINE_SOURCE_SHA : SOURCE_SHA)) throw new Error('The exact pinned source SHA is required');
   return sha;
 }
 
@@ -124,13 +135,13 @@ function attributes(tag) {
   return result;
 }
 
-export function documentCsp(html) {
+export function documentCsp(html, projectOrigin = '') {
   const hashes = new Set();
   for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     const attrs = attributes(match[1]);
     if (!Object.hasOwn(attrs, 'src') && match[2].length) hashes.add("'sha256-" + createHash('sha256').update(match[2]).digest('base64') + "'");
   }
-  return ["default-src 'self'", "connect-src 'self' blob:", "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "script-src 'self'" + (hashes.size ? ' ' + [...hashes].sort().join(' ') : ''), "worker-src 'self' blob:", "media-src 'self' blob: data:", "frame-src 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'none'"].join('; ');
+  return ["default-src 'self'", "connect-src 'self' blob:" + (projectOrigin ? ' ' + onlineProjectOrigin(projectOrigin) : ''), "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "script-src 'self'" + (hashes.size ? ' ' + [...hashes].sort().join(' ') : ''), "worker-src 'self' blob:", "media-src 'self' blob: data:", "frame-src 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'none'"].join('; ');
 }
 
 const IMPLICIT_HEAD_GALLERIES = new Set(['games/pet-room-v1/gallery.html', 'games/pet-friends-v2/gallery.html']);
@@ -145,7 +156,7 @@ function explicitGalleryDocument(original, sourcePath) {
   return document[1] + '<head>' + document[2] + '</head><body>' + document[3] + '</body>' + document[4];
 }
 
-export function transformHtml(original, sourcePath = '') {
+export function transformHtml(original, sourcePath = '', projectOrigin = '') {
   if (!/<head\b[^>]*>/i.test(original) || !/<\/head\s*>/i.test(original)) {
     original = explicitGalleryDocument(original, sourcePath);
     if (original === null) throw new Error('Generated HTML requires an explicit document head' + (sourcePath ? ': ' + sourcePath : ''));
@@ -159,7 +170,7 @@ export function transformHtml(original, sourcePath = '') {
     return canonical || og ? tag.replaceAll(OLD_ORIGIN, ORIGIN) : tag;
   });
   html = html.replace(/<meta\b[^>]*>/gi, tag => /^content-security-policy$/i.test(attributes(tag)['http-equiv'] || '') ? '' : tag);
-  const csp = documentCsp(html);
+  const csp = documentCsp(html, sourcePath === 'index.html' ? projectOrigin : '');
   // First in head so all subsequent scripts/resources are covered by the policy.
   html = html.replace(/<head\b[^>]*>/i, head => head + '\n<meta http-equiv="Content-Security-Policy" content="' + csp.replaceAll('&', '&amp;').replaceAll('"', '&quot;') + '">');
   return html;
@@ -167,8 +178,10 @@ export function transformHtml(original, sourcePath = '') {
 
 const DENIED_CONTENT = [/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/, /\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}/, /\bsb_(?:secret|publishable)_[A-Za-z0-9_-]{20,}/, /\bAIza[A-Za-z0-9_-]{30,}/, /\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}/];
 
-export async function outputInventory(outputDir) {
+export async function outputInventory(outputDir, publicKeySha256) {
   const files = {};
+  let publicKeyFound = false;
+  if (publicKeySha256 !== undefined && !/^[a-f0-9]{64}$/.test(publicKeySha256)) throw new Error('Invalid public key fingerprint');
   await assertNoSymlinkAncestors(outputDir);
   async function visit(prefix = '') {
     for (const name of (await readdir(join(outputDir, prefix))).sort()) {
@@ -179,50 +192,72 @@ export async function outputInventory(outputDir) {
       if (stat.isDirectory()) await visit(file);
       else if (stat.isFile()) {
         const bytes = await readFile(join(outputDir, file));
-        if (DENIED_CONTENT.some(pattern => pattern.test(bytes.toString('utf8')))) throw new Error('Potential credential in output rejected');
+        const contents = bytes.toString('utf8');
+        const scanned = publicKeySha256 && /^assets\/[^/]+\.js$/.test(file)
+          ? contents.replace(/\b(?:sb_publishable_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g, candidate => {
+            if (digest(candidate) !== publicKeySha256 || !isSupabasePublicClientKey(candidate)) return candidate;
+            publicKeyFound = true;
+            return '';
+          }) : contents;
+        if (DENIED_CONTENT.some(pattern => pattern.test(scanned))) throw new Error('Potential credential in output rejected');
         if (file !== RECEIPT_FILE) files[file] = Object.freeze({ size: bytes.length, sha256: digest(bytes) });
       } else throw new Error('Unsupported output file type');
     }
   }
   await visit();
+  if (publicKeySha256 && !publicKeyFound) throw new Error('Configured public key missing from application bundle');
   return Object.freeze(files);
 }
 
-export async function prepareOutput(outputDir, { sourceSha, sourceBefore, sourceAfter }) {
-  assertSourceSha(sourceSha);
+export async function prepareOutput(outputDir, { sourceSha, sourceBefore, sourceAfter, accountMode = 'off', onlineEnvironment }) {
+  assertSourceSha(sourceSha, accountMode);
+  const online = accountMode === ONLINE_OAUTH ? onlineEnvironmentOverrides(onlineEnvironment) : null;
+  const projectOrigin = online?.VITE_SUPABASE_URL ?? '';
+  const publicKeySha256 = online ? digest(online.VITE_SUPABASE_ANON_KEY) : undefined;
   assertSourceUnchanged(sourceBefore, sourceAfter);
-  const files = await outputInventory(outputDir);
+  const files = await outputInventory(outputDir, publicKeySha256);
   if (!Object.hasOwn(files, 'index.html') || Object.keys(files).length === 0) throw new Error('Build output has no index.html');
   // Validate and calculate all HTML edits before writing anything.
   const changes = {};
-  for (const file of Object.keys(files)) if (/\.html$/i.test(file)) changes[file] = transformHtml(await readFile(join(outputDir, file), 'utf8'), file);
+  for (const file of Object.keys(files)) if (/\.html$/i.test(file)) changes[file] = transformHtml(await readFile(join(outputDir, file), 'utf8'), file, projectOrigin);
   for (const [file, html] of Object.entries(changes)) await writeFile(join(outputDir, file), html);
   const receipt = {
     schemaVersion: 1, verificationScope: 'mobile-build', sourceRegressionGate: 'separate-not-claimed-as-passed',
-    sourceRepository: SOURCE_REPOSITORY, sourceSha, sourceUnchanged: true, accountMode: 'off',
+    sourceRepository: SOURCE_REPOSITORY, sourceSha, sourceUnchanged: true, accountMode,
     sourceTree: { before: sourceBefore, after: sourceAfter },
-    environment: Object.fromEntries(Object.entries(accountOffEnvironment()).filter(([key]) => key.startsWith('VITE_'))),
-    build: { platform: 'linux', node: '24.19.0', commands: [['npm', 'ci'], ['node', 'scripts/validate-hosted-release-env.mjs'], ['npm', 'run', 'build', '--', '--base', '/', '--outDir', resolve(outputDir)]] },
-    files: await outputInventory(outputDir),
+    environment: Object.fromEntries(Object.entries({ ...accountOffEnvironment(), ...online,
+      VITE_SUPABASE_ANON_KEY: online ? PUBLIC_KEY_RECEIPT : '' }).filter(([key]) => key.startsWith('VITE_'))),
+    ...(online ? { publicKeySha256 } : {}),
+    build: { platform: 'linux', node: '24.19.0', commands: [
+      ['npm', 'ci'], ['node', 'scripts/validate-hosted-release-env.mjs'],
+      ...(online ? onlineBuildSteps(resolve(outputDir)).map(args => ['node', ...args])
+        : [['npm', 'run', 'build', '--', '--base', '/', '--outDir', resolve(outputDir)]]),
+    ] },
+    files: await outputInventory(outputDir, publicKeySha256),
   };
   await writeFile(join(outputDir, RECEIPT_FILE), JSON.stringify(receipt, null, 2) + '\n');
-  return verifyOutput(outputDir, sourceSha);
+  return verifyOutput(outputDir, sourceSha, accountMode);
 }
 
-export async function verifyOutput(outputDir, sourceSha = SOURCE_SHA) {
-  assertSourceSha(sourceSha);
+export async function verifyOutput(outputDir, sourceSha = SOURCE_SHA, accountMode = 'off') {
+  assertSourceSha(sourceSha, accountMode);
   const receipt = JSON.parse(await readFile(join(outputDir, RECEIPT_FILE), 'utf8'));
-  if (receipt.schemaVersion !== 1 || receipt.verificationScope !== 'mobile-build' || receipt.sourceRegressionGate !== 'separate-not-claimed-as-passed' || receipt.sourceRepository !== SOURCE_REPOSITORY || receipt.sourceSha !== sourceSha || receipt.sourceUnchanged !== true || receipt.accountMode !== 'off') throw new Error('Mobile build receipt contract mismatch');
-  assertAccountOff({ ...accountOffEnvironment(), ...receipt.environment });
-  if (stable(receipt.environment) !== stable(Object.fromEntries(Object.entries(accountOffEnvironment()).filter(([key]) => key.startsWith('VITE_'))))) throw new Error('Receipt environment mismatch');
+  if (receipt.schemaVersion !== 1 || receipt.verificationScope !== 'mobile-build' || receipt.sourceRegressionGate !== 'separate-not-claimed-as-passed' || receipt.sourceRepository !== SOURCE_REPOSITORY || receipt.sourceSha !== sourceSha || receipt.sourceUnchanged !== true || receipt.accountMode !== accountMode) throw new Error('Mobile build receipt contract mismatch');
+  const online = accountMode === ONLINE_OAUTH
+    ? onlineEnvironmentOverrides(receipt.environment, { receipt: true }) : null;
+  if ((online && !/^[a-f0-9]{64}$/.test(receipt.publicKeySha256)) ||
+      (!online && receipt.publicKeySha256 !== undefined)) throw new Error('Receipt public key fingerprint mismatch');
+  if (!online) assertAccountOff({ ...accountOffEnvironment(), ...receipt.environment });
+  if (stable(receipt.environment) !== stable(Object.fromEntries(Object.entries({ ...accountOffEnvironment(), ...online }).filter(([key]) => key.startsWith('VITE_'))))) throw new Error('Receipt environment mismatch');
   for (const tree of [receipt.sourceTree.before, receipt.sourceTree.after]) if (digest(stable(tree.entries)) !== tree.treeSha256) throw new Error('Source snapshot hash mismatch');
   assertSourceUnchanged(receipt.sourceTree.before, receipt.sourceTree.after);
-  const files = await outputInventory(outputDir);
+  const files = await outputInventory(outputDir, receipt.publicKeySha256);
   if (stable(files) !== stable(receipt.files)) throw new Error('Output hash or inventory mismatch');
   for (const file of Object.keys(files)) if (/\.html$/i.test(file)) {
     const html = await readFile(join(outputDir, file), 'utf8');
     const policies = [...html.matchAll(/<meta\b[^>]*>/gi)].map(match => attributes(match[0])).filter(attrs => /^content-security-policy$/i.test(attrs['http-equiv'] || ''));
-    if (policies.length !== 1 || policies[0].content !== documentCsp(html)) throw new Error('Generated document CSP mismatch');
+    const origin = file === 'index.html' ? online?.VITE_SUPABASE_URL : '';
+    if (policies.length !== 1 || policies[0].content !== documentCsp(html, origin)) throw new Error('Generated document CSP mismatch');
   }
   return receipt;
 }
@@ -274,16 +309,18 @@ export function runCommand(command, args, options) {
   return { status: result.status, stdout: options.capture ? result.stdout || '' : '' };
 }
 
-export async function prepareWeb({ sourceRoot, outputDir, sourceSha, nativeHealthJournal = false }, { runCommand: run = runCommand, runtime = { platform: process.platform, node: process.versions.node }, inheritedEnv = process.env, wrapperRoot = WRAPPER_ROOT } = {}) {
-  assertSourceSha(sourceSha);
+export async function prepareWeb({ sourceRoot, outputDir, sourceSha, nativeHealthJournal = false, accountMode = 'off' }, { runCommand: run = runCommand, runtime = { platform: process.platform, node: process.versions.node }, inheritedEnv = process.env, wrapperRoot = WRAPPER_ROOT } = {}) {
+  assertSourceSha(sourceSha, accountMode);
+  if (accountMode === ONLINE_OAUTH && nativeHealthJournal) throw new Error('Online OAuth and offline health preview are separate builds');
   if (runtime.platform !== 'linux' || runtime.node !== '24.19.0') throw new Error('Mobile build requires Linux Node 24.19.0');
   const paths = await assertOutputDirectory(sourceRoot, outputDir, { wrapperRoot });
   const source = paths.sourceRoot, out = paths.outputDir, cwd = join(source, 'app');
   const before = await snapshotSource(source);
   for (const name of ['app/package.json', 'app/package-lock.json', 'app/scripts/validate-hosted-release-env.mjs']) if (!before.entries[name] || before.entries[name].type !== 'file') throw new Error('Full source checkout is required');
   if (!before.entries['impl/src'] || before.entries['impl/src'].type !== 'directory') throw new Error('Original app and ../impl/src layout is required');
-  const env = accountOffEnvironment(inheritedEnv);
-  assertAccountOff(env);
+  const onlineEnvironment = accountMode === ONLINE_OAUTH ? onlineEnvironmentOverrides(inheritedEnv) : null;
+  const env = { ...accountOffEnvironment(inheritedEnv), ...onlineEnvironment };
+  if (!onlineEnvironment) assertAccountOff(env);
   const checked = async (command, args, options = {}) => {
     let result;
     try { result = await run(command, args, { cwd, env: { ...env }, ...options }); }
@@ -304,12 +341,17 @@ export async function prepareWeb({ sourceRoot, outputDir, sourceSha, nativeHealt
   await assertGitState();
   await buildStep('npm', ['ci']);
   await buildStep(process.execPath, ['scripts/validate-hosted-release-env.mjs']);
-  const configArgs = nativeHealthJournal === true ? ['--config', join(WRAPPER_ROOT, 'scripts/mobile-health-vite.config.mjs')] : [];
-  await buildStep('npm', ['run', 'build', '--', '--base', '/', '--outDir', out, ...configArgs]);
+  if (onlineEnvironment) {
+    // Passing flags through npm run would send them to the chained stamp command.
+    for (const args of onlineBuildSteps(out)) await buildStep(process.execPath, args);
+  } else {
+    const configArgs = nativeHealthJournal === true ? ['--config', join(WRAPPER_ROOT, 'scripts/mobile-health-vite.config.mjs')] : [];
+    await buildStep('npm', ['run', 'build', '--', '--base', '/', '--outDir', out, ...configArgs]);
+  }
   const after = await snapshotSource(source);
   assertSourceUnchanged(before, after);
   // Never remove or clean source/public/dist. The caller supplies an empty www.
-  return prepareOutput(out, { sourceSha, sourceBefore: before, sourceAfter: after });
+  return prepareOutput(out, { sourceSha, sourceBefore: before, sourceAfter: after, accountMode, onlineEnvironment });
 }
 
 export function parseCli(argv) {

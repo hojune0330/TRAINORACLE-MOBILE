@@ -68,3 +68,39 @@ node scripts/generate-native.mjs --platform ios
 비밀값·서명키·인증서·프로비저닝·인증 토큰·쿠키를 이 저장소나 빌드 아티팩트에 넣지 않습니다. 나중에 필요하면 Vault/Secret 참조만 사용합니다.
 
 원본 브랜드와 콘텐츠는 소유자의 자료이며, 배포되는 외부 런타임 라이선스는 기존 고지와 모바일 추가 고지를 보존합니다.
+## Online OAuth candidate
+
+The optional online candidate bundles the approved web revision in
+`onlineOAuthSourceSha` and keeps the app WebView on its local origin. Garmin
+authorization uses the system browser. The app receives the static wake URL
+`io.trainoracle.app://oauth/return` and checks the connection when it resumes.
+
+Use the approved deployment values for the following variables.
+
+| Variables | Required online configuration |
+| --- | --- |
+| `VITE_SUPABASE_URL` | HTTPS Supabase project origin |
+| `VITE_SUPABASE_ANON_KEY` | Supabase publishable or legacy anon client key |
+| `VITE_ACCOUNT_PUBLIC_ENABLED`, `VITE_PASSWORD_AUTH_ENABLED`, `VITE_FEATURE_ACCOUNT_JOURNAL`, `VITE_FEATURE_GARMIN_INTEGRATION` | `true` |
+| `VITE_KILL_ACCOUNT`, `VITE_KILL_PASSWORD_AUTH`, `VITE_KILL_ACCOUNT_JOURNAL`, `VITE_KILL_GARMIN_INTEGRATION` | `false` |
+| `VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED`, `VITE_PASSWORD_AUTH_OPERATIONS_APPROVED` | `true` after operational approval |
+| `VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION` | `0058_storage_withdrawal_erasure` |
+
+For TestFlight, set the repository variables, dispatch `ios-testflight.yml`
+with `online_oauth` and an unused `online_build_number` greater than 4. The
+existing App Store Connect credentials and signing workflow apply. Local online
+preparation runs on Linux with Node 24.19.0 and the exact source checkout.
+Use the generated web output to generate the native project on the relevant
+platform.
+
+```sh
+node scripts/prepare-release.mjs --source ../upstream --online-oauth
+node scripts/generate-native.mjs --platform android --online-oauth
+```
+
+For a device check, install the selected candidate and sign in with an approved
+test account. Verify a Garmin approval and cancellation, returning in both a
+warm and a cold app state. Use one candidate per device or emulator to avoid
+two installed variants claiming the same wake URL. The approved HTTPS callback
+and deployed Garmin API must be reachable by the device and accept the native
+request origin (`capacitor://localhost` on iOS, `https://localhost` on Android).

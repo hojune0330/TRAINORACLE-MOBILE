@@ -8,9 +8,11 @@ const context = { URL, Blob, Uint8Array, btoa, Map, Set, Promise, globalThis: { 
   Capacitor: { isNativePlatform: () => false }, registerPlugin: name => ({ name }),
   installOfflineHealthBootstrap: () => assert.fail('health preview must not start in this fixture') };
 vm.createContext(context);
-// Only the inspected document adapter import is injected. Unknown future imports still fail parsing.
+// Strip the known platform modules. Unknown future imports still fail parsing.
 const executableSource = source
   .replace(/^import \{ Capacitor, registerPlugin \} from '@capacitor\/core';\r?\n/m, '')
+  .replace(/^import \{ App \} from '@capacitor\/app';\r?\n/m, '')
+  .replace(/^import \{ installNativeOAuth \} from '\.\/native-oauth\.js';\r?\n/m, '')
   .replace(/\bexport /g, '');
 vm.runInContext(executableSource + '\nglobalThis.api = { MAX_DOCUMENT_BYTES, capabilities, safeDocumentPath, safeExternalURL, validFilename, blobPayload, installAdapter, NativeDocuments };', context);
 const api = context.globalThis.api;
