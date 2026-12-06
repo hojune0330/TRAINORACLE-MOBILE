@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { OAUTH_RETURN_URL } from '../web-adapter/native-oauth.js';
 
 const swift = await readFile(new URL('../native-probe/NativeReleaseProbe.swift', import.meta.url), 'utf8');
-const observer = swift.match(/let script = #"""\s*([\s\S]*?)\s*"""#/)[1];
+const observer = swift.match(/let oauthObserver = """\s*([\s\S]*?)\s*"""/)[1];
 
 test('iOS receipt requires real launch URL, a payload-free cold event, and both warm signals', async () => {
   let poll;

@@ -30,7 +30,7 @@ enum NativeReleaseProbe {
         guard requestedFilePhase() == "oauth", let webView else { return }
         let controller = webView.configuration.userContentController
         controller.add(OAuthReceiptWriter(), name: "trainoracleOAuthProbe")
-        let script = #"""
+        let oauthObserver = """
         if (location.protocol === 'capacitor:' && location.hostname === 'localhost') {
           let resumes = 0, coldResumeCount = 0, ready = false, warmURL = false, reported = false;
           const wakeURL = 'io.trainoracle.app://oauth/return';
@@ -64,8 +64,8 @@ enum NativeReleaseProbe {
             } catch { /* The runner fails when no verified receipt arrives. */ }
           }, 100);
         }
-        """#
-        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        """
+        controller.addUserScript(WKUserScript(source: oauthObserver, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
     #endif
 

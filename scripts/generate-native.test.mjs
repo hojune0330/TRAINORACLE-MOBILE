@@ -94,11 +94,11 @@ test('iOS storyboard and exact SwiftPM pin preserve local App package references
   assert.match(result, /exact: "8.5.3"/); assert.match(result, /\.iOS\("16.0"\)/); assert.ok(result.includes('path: "../../../node_modules/@capacitor/app"'));
   assert.throws(() => transformSwiftPackage('unknown'));
 });
-test('DEBUG probe runs once after super.viewDidAppear, never capacitorDidLoad; backup prep remains before WebView', async () => {
+test('DEBUG storage probe evaluates after appearance and the CI OAuth observer registers before navigation', async () => {
   const original = await readFile(join(WRAPPER_ROOT, 'native-templates/ios/NativeBridgeViewController.swift'), 'utf8');
   const withoutProbe = transformBridge(original, false);
   assert.match(withoutProbe, /override func instanceDescriptor\(\) -> InstanceDescriptor\s*\{\s*NativeStoreBackupPreparation.prepareBeforeWebViewCreation\(\)\s*return super.instanceDescriptor\(\)/);
-  assert.doesNotMatch(withoutProbe, /NativeReleaseProbe.attach/);
+  assert.doesNotMatch(withoutProbe, /NativeReleaseProbe/);
   assert.equal(await readFile(join(WRAPPER_ROOT, 'native-templates/ios/NativeBridgeViewController.swift'), 'utf8'), original);
   const withProbe = transformBridge(original, true);
   assert.match(withProbe, /#if DEBUG\s+private var nativeReleaseProbeAttached = false\s+override func viewDidAppear\(_ animated: Bool\)\s*\{\s*super.viewDidAppear\(animated\)\s*guard !nativeReleaseProbeAttached else \{ return \}\s*nativeReleaseProbeAttached = true\s*NativeReleaseProbe.attach\(to: bridge\?\.webView\)\s*\}\s*#endif/);
@@ -106,7 +106,8 @@ test('DEBUG probe runs once after super.viewDidAppear, never capacitorDidLoad; b
   const loadHook = withProbe.match(/override func capacitorDidLoad\(\)\s*\{[\s\S]*?\n    \}/)?.[0];
   assert.ok(loadHook);
   assert.match(loadHook, /bridge\?\.registerPluginInstance\(NativeDocumentsPlugin\(\)\)/);
-  assert.doesNotMatch(loadHook, /NativeReleaseProbe|evaluateJavaScript|callAsyncJavaScript/);
+  assert.match(loadHook, /#if DEBUG && TRAINORACLE_NATIVE_CI_PROBE\s+NativeReleaseProbe\.installOAuthReceipt\(on: bridge\?\.webView\)\s+#endif/);
+  assert.doesNotMatch(loadHook, /NativeReleaseProbe\.attach|evaluateJavaScript|callAsyncJavaScript/);
   const prepHook = /override func instanceDescriptor\(\) -> InstanceDescriptor\s*\{[\s\S]*?\n    \}/;
   assert.equal(withProbe.match(prepHook)?.[0], withoutProbe.match(prepHook)?.[0]);
   const releaseText = withProbe.replace(/#if DEBUG[\s\S]*?#endif/g, '');
