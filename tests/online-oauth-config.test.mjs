@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { documentCsp, prepareOutput, verifyOutput, snapshotSource, ONLINE_SOURCE_SHA, SOURCE_SHA } from '../scripts/prepare-web.mjs';
 import { onlineEnvironmentOverrides, ONLINE_OAUTH } from '../scripts/online-oauth-config.mjs';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -52,7 +52,13 @@ test('online output requires the separate pin and keeps its client key out of th
   const base = { sourceBefore: snapshot, sourceAfter: snapshot, onlineEnvironment: environment };
   await assert.rejects(prepareOutput(output, { ...base, sourceSha: SOURCE_SHA }), /credential/);
   assert.match(ONLINE_SOURCE_SHA, /^[a-f0-9]{40}$/);
-  const receipt = await prepareOutput(output, { ...base, sourceSha: ONLINE_SOURCE_SHA, accountMode: ONLINE_OAUTH });
+  const onlineOptions = { ...base, sourceSha: ONLINE_SOURCE_SHA, accountMode: ONLINE_OAUTH };
+  const verificationFile = join(output, 'googlea1ade395a6706542.html');
+  await writeFile(verificationFile, 'unexpected contents');
+  await assert.rejects(prepareOutput(output, onlineOptions), /website ownership verification contents/);
+  await writeFile(verificationFile, 'google-site-verification: googlea1ade395a6706542.html\n');
+  const receipt = await prepareOutput(output, onlineOptions);
+  await assert.rejects(readFile(verificationFile), { code: 'ENOENT' });
   assert.equal(receipt.accountMode, ONLINE_OAUTH);
   assert.equal(receipt.environment.VITE_SUPABASE_ANON_KEY, '[public client key]');
   assert.ok(!JSON.stringify(receipt).includes(key));

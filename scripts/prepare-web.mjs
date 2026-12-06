@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, writeFile, lstat, realpath } from 'node:fs/promises';
+import { readdir, readFile, writeFile, lstat, realpath, unlink } from 'node:fs/promises';
 import { resolve, join, dirname, relative, isAbsolute, parse } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +17,7 @@ export const ORIGIN = 'https://trainoracle.io';
 const OLD_ORIGIN = 'https://hojune0330.github.io/TRAINORACLE';
 const OLD_EMAIL = 'hojune0330@gmail.com';
 const NEW_EMAIL = 'io.athlete.time@gmail.com';
+const WEBSITE_VERIFICATION_FILE = 'googlea1ade395a6706542.html';
 const EXCLUDED_PATHS = Object.freeze(['.git', 'app/node_modules']);
 const isExcludedPath = file => EXCLUDED_PATHS.some(root => file === root || file.startsWith(root + '/'));
 const FEATURES = ['ACCOUNT_JOURNAL', 'SYNC', 'SHARING', 'PLAN_PROPOSALS', 'PLAN_BACKUP', 'PUBLIC_PROFILE', 'PRODUCT_ANALYTICS', 'FEEDBACK_BOARD', 'FILE_ANALYSIS_TCX', 'FILE_ANALYSIS_CSV', 'FILE_ANALYSIS_JSON', 'FILE_ANALYSIS_GPX', 'MINIGAME_PROGRESS'];
@@ -219,7 +220,16 @@ export async function prepareOutput(outputDir, { sourceSha, sourceBefore, source
   if (!Object.hasOwn(files, 'index.html') || Object.keys(files).length === 0) throw new Error('Build output has no index.html');
   // Validate and calculate all HTML edits before writing anything.
   const changes = {};
-  for (const file of Object.keys(files)) if (/\.html$/i.test(file)) changes[file] = transformHtml(await readFile(join(outputDir, file), 'utf8'), file, projectOrigin);
+  const omitWebsiteVerification = online && Object.hasOwn(files, WEBSITE_VERIFICATION_FILE);
+  for (const file of Object.keys(files)) if (/\.html$/i.test(file)) {
+    const html = await readFile(join(outputDir, file), 'utf8');
+    if (omitWebsiteVerification && file === WEBSITE_VERIFICATION_FILE) {
+      if (html.trim() !== 'google-site-verification: ' + file) throw new Error('Unexpected website ownership verification contents');
+      continue;
+    }
+    changes[file] = transformHtml(html, file, projectOrigin);
+  }
+  if (omitWebsiteVerification) await unlink(join(outputDir, WEBSITE_VERIFICATION_FILE));
   for (const [file, html] of Object.entries(changes)) await writeFile(join(outputDir, file), html);
   const receipt = {
     schemaVersion: 1, verificationScope: 'mobile-build', sourceRegressionGate: 'separate-not-claimed-as-passed',
