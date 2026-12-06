@@ -1,5 +1,46 @@
 import XCTest
 
+final class NativeOAuthReturnUITests: XCTestCase {
+    func testApproveTrainOracleSystemOpenPrompt() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let trainOracle = XCUIApplication(bundleIdentifier: "io.trainoracle.app.debug")
+        let titles = ["Open in “TrainOracle Test”?", "Open in \"TrainOracle Test\"?"]
+        let titleMatches = NSPredicate(format: "label IN %@", titles)
+        let deadline = Date().addingTimeInterval(25)
+        repeat {
+            let presented = springboard.alerts.allElementsBoundByIndex.filter { $0.exists }
+            let alerts = presented.filter {
+                titles.contains($0.label) ||
+                    $0.staticTexts.matching(titleMatches).count == 1
+            }
+            if alerts.count == 1 {
+                let alert = alerts[0]
+                let open = alert.buttons.matching(NSPredicate(format: "label == %@", "Open"))
+                let cancel = alert.buttons.matching(NSPredicate(format: "label == %@", "Cancel"))
+                if open.count == 1, cancel.count == 1, open.firstMatch.isHittable {
+                    open.firstMatch.tap()
+                    XCTAssertTrue(trainOracle.wait(for: .runningForeground, timeout: 25))
+                    return
+                }
+            } else if presented.isEmpty, trainOracle.state == .runningForeground {
+                // The system can remember a previously approved return.
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < deadline
+
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "TrainOracle-OAuth-system-open-prompt"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let hierarchy = XCTAttachment(string: springboard.debugDescription)
+        hierarchy.name = "TrainOracle-OAuth-SpringBoard-hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        XCTFail("The exact TrainOracle Test Open confirmation or the foreground app was required")
+    }
+}
+
 final class NativeJSONSaveUITests: XCTestCase {
     private let destination = XCUIApplication(bundleIdentifier: "io.trainoracle.ci.pickerdestination")
     private let app = XCUIApplication(bundleIdentifier: "io.trainoracle.app.debug")
