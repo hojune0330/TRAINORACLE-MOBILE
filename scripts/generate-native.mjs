@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { verifyOutput, SOURCE_SHA, WRAPPER_ROOT, RECEIPT_FILE, accountOffEnvironment } from './prepare-web.mjs';
+import { ONLINE_OAUTH } from './online-oauth-config.mjs';
 
 export const VERSIONS = Object.freeze({ '@capacitor/core': '8.5.3', '@capacitor/cli': '8.5.3', '@capacitor/android': '8.5.3', '@capacitor/ios': '8.5.3', '@capacitor/app': '8.1.2', xcode: '3.0.1' });
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -60,6 +61,23 @@ export function transformAndroidGradle(text, release) {
   for (const [key, value] of Object.entries({ applicationId: '"' + release.appId + '"', versionCode: release.versionCode, versionName: '"' + release.versionName + '"' })) text = replaceRequired(text, new RegExp('\\b' + key + '\\s+(?:"[^"]*"|\'[^\']*\'|\\d+)', 'g'), key + ' ' + value, key);
   if (/\bdebug\s*\{|applicationIdSuffix/.test(text)) throw new Error('Unexpected preexisting debug identity configuration');
   return replaceRequired(text, /\bbuildTypes\s*\{/, 'buildTypes {\n        debug {\n            applicationIdSuffix ".debug"\n        }', 'Android buildTypes');
+}
+export function registerAndroidOAuthReturn(text) {
+  return replaceRequired(text, /<activity\b(?=[^>]*android:name="\.MainActivity")[^>]*>/, tag => tag + `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="io.trainoracle.app" android:host="oauth" android:path="/return" />
+            </intent-filter>`, 'OAuth return activity');
+}
+export function registerIosOAuthReturn(info) {
+  if (info.CFBundleURLTypes) throw new Error('Unexpected existing URL scheme registration');
+  info.CFBundleURLTypes = [{
+    CFBundleTypeRole: 'Editor',
+    CFBundleURLName: 'io.trainoracle.app.oauth',
+    CFBundleURLSchemes: ['io.trainoracle.app'],
+  }];
 }
 export function transformManifest(text) {
   const permissions = [...text.matchAll(/<uses-permission\b[^>]*android:name="([^"]+)"/g)].map(m => m[1]);
@@ -161,7 +179,7 @@ export function runCommand(command, args, options) {
   return { status: result.status };
 }
 
-export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT }, { runCommand: run = runCommand } = {}) {
+export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT, onlineOAuth = false }, { runCommand: run = runCommand } = {}) {
   if (!['android', 'ios'].includes(platform)) throw new Error('--platform must be android or ios');
   const root = resolve(wrapperRoot);
   await safeAncestors(root);
@@ -179,7 +197,9 @@ export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT }, {
   for (const [name, version] of Object.entries(VERSIONS)) {
     if ((pkg.dependencies?.[name] ?? pkg.devDependencies?.[name]) !== version || lock.packages?.['node_modules/' + name]?.version !== version || (await json(join(root, 'node_modules', name, 'package.json'))).version !== version) throw new Error('Dependency version drift: ' + name);
   }
-  const receipt = await verifyOutput(www, release.sourceSha);
+  const sourceSha = onlineOAuth ? release.onlineOAuthSourceSha : release.sourceSha;
+  const accountMode = onlineOAuth ? ONLINE_OAUTH : 'off';
+  const receipt = await verifyOutput(www, sourceSha, accountMode);
   const receiptHash = hash(await readFile(join(www, RECEIPT_FILE)));
   const required = platform === 'android' ? ['native-templates/android/NativeDocumentsPlugin.java', 'resources/android/res'] : ['native-templates/ios/NativeDocumentsPlugin.swift', 'native-templates/ios/NativeBridgeViewController.swift', 'resources/ios/AppIcon.appiconset', 'resources/ios/Splash.imageset', 'resources/ios/PrivacyInfo.xcprivacy'];
   for (const file of required) await safeTree(join(root, file));
@@ -196,7 +216,7 @@ export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT }, {
   const cli = join(root, 'node_modules/@capacitor/cli/bin/capacitor');
   const cliSource = await readFile(join(root, 'node_modules/@capacitor/cli/dist/index.js'), 'utf8');
   if (platform === 'ios' && !cliSource.includes('--packagemanager <packageManager>')) throw new Error('Installed CLI lacks SPM selection');
-  const checkWeb = async () => { await verifyOutput(www, release.sourceSha); if (hash(await readFile(join(www, RECEIPT_FILE))) !== receiptHash) throw new Error('Web receipt changed'); };
+  const checkWeb = async () => { await verifyOutput(www, sourceSha, accountMode); if (hash(await readFile(join(www, RECEIPT_FILE))) !== receiptHash) throw new Error('Web receipt changed'); };
   const checkedRun = async args => {
     let result;
     try { result = await run(process.execPath, [cli, ...args], { cwd: root, env: accountOffEnvironment(process.env) }); }
@@ -241,7 +261,10 @@ export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT }, {
       await unlink(stock);
     }
     await copy(join(root, 'resources/android/res'), 'app/src/main/res');
-    await editNative('app/src/main/AndroidManifest.xml', transformManifest);
+    await editNative('app/src/main/AndroidManifest.xml', text => {
+      const manifest = transformManifest(text);
+      return receipt.accountMode === ONLINE_OAUTH ? registerAndroidOAuthReturn(manifest) : manifest;
+    });
     await writeNative('app/src/main/res/xml/data_extraction_rules.xml', DATA_EXTRACTION_RULES);
   } else {
     const require = createRequire(join(root, 'package.json'));
@@ -270,6 +293,7 @@ export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT }, {
       info.CFBundleShortVersionString = release.versionName;
       info.CFBundleVersion = String(release.versionCode);
       info.UIDeviceFamily = [1];
+      if (receipt.accountMode === ONLINE_OAUTH) registerIosOAuthReturn(info);
       return plist.build(info);
     });
     const projectPath = join(native, 'App/App.xcodeproj/project.pbxproj');
@@ -291,8 +315,8 @@ async function allFiles(root, prefix = '') {
   return result;
 }
 export function parseArgs(args) {
-  if (args.length !== 2 || args[0] !== '--platform' || !['android', 'ios'].includes(args[1])) throw new Error('Usage: node scripts/generate-native.mjs --platform android|ios');
-  return { platform: args[1] };
+  if ((args.length !== 2 && !(args.length === 3 && args[2] === '--online-oauth')) || args[0] !== '--platform' || !['android', 'ios'].includes(args[1])) throw new Error('Usage: node scripts/generate-native.mjs --platform android|ios [--online-oauth]');
+  return { platform: args[1], ...(args.length === 3 ? { onlineOAuth: true } : {}) };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { await generateNative(parseArgs(process.argv.slice(2))); }

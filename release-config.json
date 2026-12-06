@@ -6,6 +6,7 @@
   "versionCode": 4,
   "sourceRepository": "hojune0330/TRAINORACLE",
   "sourceSha": "c6f82f9d97b3b634b34ab01efdde9f2081ca2839",
+  "onlineOAuthSourceSha": "f100694df1e0b857a1f5e85011b3c503f5bc6177",
   "website": "https://trainoracle.io/",
   "contactEmail": "io.athlete.time@gmail.com",
   "iosMinimumVersion": "16.0",
