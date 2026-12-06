@@ -106,6 +106,10 @@ export function transformBridge(text, probe) {
   // constructing WKWebViewConfiguration, WKWebsiteDataStore or the WebView.
   text = text.replace(/final class NativeBridgeViewController: CAPBridgeViewController\s*\{/, 'final class NativeBridgeViewController: CAPBridgeViewController {\n    override func instanceDescriptor() -> InstanceDescriptor {\n        NativeStoreBackupPreparation.prepareBeforeWebViewCreation()\n        return super.instanceDescriptor()\n    }');
   if (!probe) return text;
+  text = text.replace('bridge?.registerPluginInstance(NativeDocumentsPlugin())', `bridge?.registerPluginInstance(NativeDocumentsPlugin())
+        #if DEBUG && TRAINORACLE_NATIVE_CI_PROBE
+        NativeReleaseProbe.installOAuthReceipt(on: bridge?.webView)
+        #endif`);
   if (/override func viewDidAppear|nativeReleaseProbeAttached|NativeReleaseProbe\.attach/.test(text)) throw new Error('Unexpected preexisting probe appearance hook');
   // capacitorDidLoad precedes viewDidLoad/loadWebView: the probe must not start
   // JavaScript evaluation there. Appearance is after navigation was initiated.

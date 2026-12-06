@@ -6,6 +6,69 @@ import WebKit
 // Explicit CI activation only. No user fields, keys, journal values or credentials.
 @MainActor
 enum NativeReleaseProbe {
+    #if TRAINORACLE_NATIVE_CI_PROBE
+    @MainActor
+    private final class OAuthReceiptWriter: NSObject, WKScriptMessageHandler {
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame,
+                  message.webView?.url?.scheme == "capacitor",
+                  message.webView?.url?.host == "localhost",
+                  let phase = message.body as? String,
+                  ["cold", "warm"].contains(phase) else { return }
+            NativeReleaseProbe.write([
+                "schemaVersion": 1,
+                "processIdentifier": ProcessInfo.processInfo.processIdentifier,
+                "coldLaunchURLObserved": true,
+                "coldResumeObserved": true,
+                "warmAppURLOpenObserved": phase == "warm",
+                "warmResumeObserved": phase == "warm"
+            ], file: "native-oauth-probe.json")
+        }
+    }
+
+    static func installOAuthReceipt(on webView: WKWebView?) {
+        guard requestedFilePhase() == "oauth", let webView else { return }
+        let controller = webView.configuration.userContentController
+        controller.add(OAuthReceiptWriter(), name: "trainoracleOAuthProbe")
+        let script = #"""
+        if (location.protocol === 'capacitor:' && location.hostname === 'localhost') {
+          let resumes = 0, coldResumeCount = 0, ready = false, warmURL = false, reported = false;
+          const wakeURL = 'io.trainoracle.app://oauth/return';
+          const report = phase => window.webkit.messageHandlers.trainoracleOAuthProbe.postMessage(phase);
+          const maybeWarm = () => {
+            if (ready && warmURL && resumes > coldResumeCount && !reported) {
+              reported = true;
+              report('warm');
+            }
+          };
+          window.addEventListener('trainoracle:oauth-resume', event => {
+            if (event.detail !== undefined) return;
+            resumes += 1;
+            maybeWarm();
+          });
+          const bootstrap = setInterval(async () => {
+            const app = window.Capacitor?.Plugins?.App;
+            if (!app || !window.trainOracleOAuth || resumes === 0) return;
+            clearInterval(bootstrap);
+            try {
+              if ((await app.getLaunchUrl())?.url !== wakeURL) return;
+              await app.addListener('appUrlOpen', data => {
+                if (ready && data?.url === wakeURL) {
+                  warmURL = true;
+                  maybeWarm();
+                }
+              });
+              coldResumeCount = resumes;
+              ready = true;
+              report('cold');
+            } catch { /* The runner fails when no verified receipt arrives. */ }
+          }, 100);
+        }
+        """#
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+    #endif
+
     private static var attached=Set<ObjectIdentifier>()
     private static func requestedFilePhase() -> String? {
         #if TRAINORACLE_NATIVE_CI_PROBE
@@ -14,7 +77,7 @@ enum NativeReleaseProbe {
         defer { try? handle.close() }
         guard let data=try? handle.read(upToCount:1025), data.count <= 1024,
               let request=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
-              let phase=request["phase"] as? String, ["write","read"].contains(phase) else { return nil }
+              let phase=request["phase"] as? String, ["write","read","oauth"].contains(phase) else { return nil }
         return phase
         #else
         return nil
@@ -32,7 +95,7 @@ enum NativeReleaseProbe {
         let arguments=ProcessInfo.processInfo.arguments
         let flagIndex=arguments.firstIndex(of: "--trainoracle-native-probe")
         let argumentPhase=flagIndex.flatMap { index in arguments.indices.contains(index+1) ? arguments[index+1] : nil }
-        let filePhase=requestedFilePhase()
+        let filePhase=requestedFilePhase().flatMap { valid.contains($0) ? $0 : nil }
         let phase=environmentPhase.flatMap { valid.contains($0) ? $0 : nil } ?? argumentPhase.flatMap { valid.contains($0) ? $0 : nil } ?? filePhase
         #if TRAINORACLE_NATIVE_CI_PROBE
         write(["attachReached":true,"environmentPhasePresent":environmentPhase != nil,"argumentFlagPresent":flagIndex != nil,"filePhaseAccepted":filePhase != nil,"phaseAccepted":phase != nil,"webViewPresent":webView != nil], file:"native-probe-signal.json")
@@ -140,7 +203,7 @@ enum NativeReleaseProbe {
         }
     }
     private static func write(_ value: [String: Any], file: String="native-release-probe.json") {
-        guard ["native-release-probe.json","native-probe-activation.json","native-probe-progress.json","native-probe-signal.json"].contains(file),
+        guard ["native-release-probe.json","native-probe-activation.json","native-probe-progress.json","native-probe-signal.json","native-oauth-probe.json"].contains(file),
               let cache=FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
               let bytes=try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else { return }
         // Only public boolean diagnostics in our own CI cache folder, never user records.
