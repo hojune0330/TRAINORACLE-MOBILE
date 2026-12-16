@@ -56,59 +56,40 @@ jobs:
            }
            const versions=(await api("apps/"+cfg.app+"/appStoreVersions")).map(x=>[x.attributes.versionString,x.attributes.appStoreState]);
            const builds=(await api("apps/"+cfg.app+"/builds")).map(x=>[x.attributes.version,x.attributes.processingState]);
-           const report={versions,builds,caps};
+           const report={certInfo,profileInfo,versions,builds,caps};
            seal(report);
            console.log("Validated app, team inventory and profile references");
-           check(cfg.mode==="listing","Guard listing mode");
-           const ref=(type,id)=>({data:{type,id}});
-           const patch=(type,id,attributes,relationships)=>api(type+"/"+id,"PATCH",{type,id,attributes,relationships});
-           const create=(type,attributes,relationships)=>api(type,"POST",{type,attributes,relationships});
-           const version=(await api("apps/"+cfg.app+"/appStoreVersions")).find(x=>x.attributes.platform==="IOS"&&x.attributes.appStoreState==="PREPARE_FOR_SUBMISSION");
-           check(version && ["1.0","1.0.0"].includes(version.attributes.versionString),"Guard expected version");
-           const appInfo=(await api("apps/"+cfg.app+"/appInfos"))[0];
-           const loc=(await api("appStoreVersions/"+version.id+"/appStoreVersionLocalizations")).find(l=>l.attributes.locale==="ko");
-           const infoLoc=(await api("appInfos/"+appInfo.id+"/appInfoLocalizations")).find(l=>l.attributes.locale==="ko");
-           check(loc&&infoLoc,"Check Korean locale");
-           check(!loc.attributes.description||loc.attributes.description===cfg.description,"Guard existing listing");
-           check(!infoLoc.attributes.subtitle||infoLoc.attributes.subtitle===cfg.subtitle,"Guard existing subtitle");
-           report.primaryLocale=apps.attributes.primaryLocale;
-           await patch("appStoreVersions",version.id,{versionString:"1.0.0",copyright:cfg.copyright});
-           await patch("appStoreVersionLocalizations",loc.id,{description:cfg.description,keywords:cfg.keywords,marketingUrl:cfg.site,supportUrl:cfg.site});
-           await patch("appInfoLocalizations",infoLoc.id,{privacyPolicyUrl:cfg.site+"/privacy",subtitle:cfg.subtitle});
-           report.appleStatus={textSaved:true};
-           seal(report);
-           const response=await fetch(cfg.url,{redirect:"error"});
-           check(response.ok,"Guard screenshot download");
-           const z=Buffer.from(await response.arrayBuffer());
-           check(crypto.createHash("sha256").update(z).digest("hex")===cfg.zip,"Guard screenshot bundle");
-           fs.writeFileSync("screens.zip",z);
-           const sets=await api("appStoreVersionLocalizations/"+loc.id+"/appScreenshotSets");
-           const set=sets.find(x=>x.attributes.screenshotDisplayType==="APP_IPHONE_67")||await create("appScreenshotSets",{screenshotDisplayType:"APP_IPHONE_67"},{appStoreVersionLocalization:ref("appStoreVersionLocalizations",loc.id)});
-           const existing=await api("appScreenshotSets/"+set.id+"/appScreenshots");
-           for(const file of ["sessions.png","login.png","dark.png"]){
-             const data=require("node:child_process").execFileSync("unzip",["-p","screens.zip",file]);
-             const hash=crypto.createHash("md5").update(data).digest("hex");
-             if(existing.some(x=>x.attributes.sourceFileChecksum===hash))continue;
-             check(!existing.some(x=>x.attributes.fileName===file),"Check screenshot name conflict");
-             const slot=await create("appScreenshots",{fileName:file,fileSize:data.length},{appScreenshotSet:ref("appScreenshotSets",set.id)});
-             for(const op of slot.attributes.uploadOperations){
-               const part=await fetch(op.url,{method:op.method,headers:Object.fromEntries(op.requestHeaders.map(h=>[h.name,h.value])),body:data.subarray(op.offset,op.offset+op.length)});
-               check(part.ok,"Check upload");
-             }
-             await patch("appScreenshots",slot.id,{uploaded:true,sourceFileChecksum:hash});
-           }
-           const states=async()=> (await api("appScreenshotSets/"+set.id+"/appScreenshots")).map(x=>x.attributes.assetDeliveryState.state);
-           for(let k=0;k<10;k++){
-            report.appleStatus.screenshots=await states();
-            if(report.appleStatus.screenshots.every(s=>s==="COMPLETE"))break;
-            await new Promise(resolve=>setTimeout(resolve,3000));
+          check(cfg.mode==="verify","Guard mode");
+           const list=await api("apps/"+cfg.app+"/appStoreVersions");
+           const v=list.find(x=>x.attributes.platform==="IOS"&&x.attributes.versionString==="1.0.0");
+           check(v,"Wrong version");
+           const b=(await api("apps/"+cfg.app+"/builds")).find(x=>x.attributes.version==="1");
+           const checks={};
+           report.appleStatus=checks;
+           if(b){
+            checks.state=b.attributes.processingState;
+            checks.encryption=b.attributes.usesNonExemptEncryption;
+            if(checks.state==="VALID"&&v.attributes.appStoreState==="PREPARE_FOR_SUBMISSION"){
+             const ver=await api("appStoreVersions/"+v.id+"?include=build");
+             const link=ver.relationships?.build?.data;
+             if(!link)await api("appStoreVersions/"+v.id+"/relationships/build","PATCH",{type:"builds",id:b.id});
+             const after=await api("appStoreVersions/"+v.id+"?include=build");
+             checks.linked=after.relationships.build.data?.id===b.id;
+            }
            }
            seal(report);
-           if(!appInfo.relationships?.primaryCategory?.data){
-             const current=await api("appInfos/"+appInfo.id+"?include=primaryCategory");
-             if(!current.relationships?.primaryCategory?.data)await patch("appInfos",appInfo.id,undefined,{primaryCategory:ref("appCategories","SPORTS")});
+           for (const [name,path] of Object.entries({price:"apps/"+cfg.app+"/appPriceSchedule?include=manualPrices",availability:"apps/"+cfg.app+"/appAvailabilityV2",info:"apps/"+cfg.app+"/appInfos?include=primaryCategory",review:"appStoreVersions/"+v.id+"/appStoreReviewDetail",locales:"appStoreVersions/"+v.id+"/appStoreVersionLocalizations"})){
+           try{
+           const item=await api(path);
+           if(name==="info"){
+            checks.category=item[0].relationships?.primaryCategory?.data?.id;
+            const age=await api("appInfos/"+item[0].id+"/ageRatingDeclaration");report.age=age.attributes;checks.age=Object.values(age.attributes).filter(x=>x!=null).length;
+           }else if(name==="review")checks.reviewCreds=Boolean(item?.attributes?.demoAccountName);
+           else if(name==="locales")checks.locales=item.map(x=>[x.attributes.locale,!!x.attributes.description]);
+           else if(name==="price")checks.priceCount=item.relationships?.manualPrices?.data?.length;
+           else checks.available=!!item?.id;
+           }catch(e){checks[name]=e.message.slice(0,47)}
            }
-           report.appleStatus.categoryChecked=true;
            seal(report);
           }
           main().catch(e=>{console.error(/^(GET|POST|DELETE|PATCH|Wrong|Unexpected|Guard|Check)/.test(e.message)?e.message:e.name);process.exitCode=1})
