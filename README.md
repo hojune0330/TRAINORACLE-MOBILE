@@ -103,6 +103,9 @@ with `online_oauth` and an unused `online_build_number` greater than 4. The
 App Store Connect API credentials and a matching distribution identity are
 required. The default online path reuses the protected P12 and profile. Local online
 preparation runs on Linux with Node 24.19.0 and the exact source checkout.
+Offline HealthKit signing is a separate opt-in. It requires both disabling
+`online_oauth` and explicitly approving certificate creation via
+`issue_online_certificate`. Neither mode issues a certificate by default.
 Use the generated web output to generate the native project on the relevant
 platform.
 

@@ -12,12 +12,12 @@ on:
       online_oauth:
         description: Build the separately pinned online OAuth candidate
         type: boolean
-        default: false
+        default: true
       online_build_number:
         description: Unused App Store Connect build number for the online OAuth candidate
         type: string
       issue_online_certificate:
-        description: Explicitly create a new Apple Distribution certificate and profile for this online upload
+        description: Explicitly create a new Apple Distribution certificate and profile (required for offline HealthKit)
         type: boolean
         default: false
 
@@ -47,9 +47,13 @@ jobs:
         shell: bash
         env:
           ONLINE_OAUTH: ${{ inputs.online_oauth }}
+          ISSUE_CERTIFICATE: ${{ inputs.issue_online_certificate }}
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
+          if (process.env.ONLINE_OAUTH !== 'true' && process.env.ISSUE_CERTIFICATE !== 'true') {
+            throw Error('Offline HealthKit signing requires explicit certificate issuance approval');
+          }
           const release = JSON.parse(fs.readFileSync('release-config.json', 'utf8'));
           if (release.sourceRepository !== 'hojune0330/TRAINORACLE') throw Error('Pinned source repository required');
           if (!/^[a-f0-9]{40}$/.test(release.sourceSha)) throw Error('Pinned source SHA required');
@@ -272,7 +276,7 @@ jobs:
           PY
 
       - name: Create App Store distribution certificate and profile
-        if: ${{ !inputs.online_oauth || inputs.issue_online_certificate }}
+        if: inputs.issue_online_certificate
         shell: bash
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
