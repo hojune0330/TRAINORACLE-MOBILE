@@ -123,31 +123,26 @@ if [[ "${TRAINORACLE_ONLINE_OAUTH_SMOKE:-}" == true ]]; then
   OAUTH_WAKE='io.trainoracle.app://oauth/return'
   timeout 10 "$ADB" -s "$SERIAL" shell am force-stop "$PACKAGE"
   timeout 10 "$ADB" -s "$SERIAL" forward --remove tcp:9222
-  timeout 30 "$ADB" -s "$SERIAL" shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$OAUTH_WAKE" > "$ROOT/output/android-oauth-cold-resolver.txt"
-  grep -Fq "Activity: $PACKAGE/" "$ROOT/output/android-oauth-cold-resolver.txt"
+  timeout 30 "$ADB" -s "$SERIAL" shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d "$OAUTH_WAKE" 2>/dev/null |
+    grep -F "Activity: $PACKAGE/" >/dev/null
   launch_and_forward already-started
   TRAINORACLE_SMOKE_ADB="$ADB" TRAINORACLE_SMOKE_WAKE="$OAUTH_WAKE" timeout 90 node --input-type=module <<'NODE'
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { _android } from 'playwright-core';
 import { connectNativePage } from './scripts/android-runtime-probe.mjs';
+import { verifyAndroidOAuth } from './scripts/android-oauth-smoke.mjs';
 const { TRAINORACLE_SMOKE_ADB: adb, TRAINORACLE_SMOKE_WAKE: wake, TRAINORACLE_ANDROID_SERIAL: serial, TRAINORACLE_ANDROID_PID: coldPid } = process.env;
 const { page, browser } = await connectNativePage(_android);
 try {
-  await page.waitForFunction(() => Boolean(window.trainOracleOAuth && window.Capacitor?.Plugins.App), null, { timeout: 30_000 });
-  const launch = await page.evaluate(() => window.Capacitor.Plugins.App.getLaunchUrl());
-  if (launch?.url !== wake) throw new Error('Cold App plugin did not expose the exact credential-free wake URL');
-  await page.evaluate(() => {
-    window.addEventListener('trainoracle:oauth-resume', () => { window.__trainOracleSmokeWakeObserved = true; }, { once: true });
+  const receipt = await verifyAndroidOAuth({
+    page, wake, coldPid,
+    sendWarmIntent: () => execFileSync(adb, ['-s', serial, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW',
+      '-c', 'android.intent.category.BROWSABLE', '-d', wake], { timeout: 30_000, stdio: 'ignore' }),
+    currentPid: () => execFileSync(adb, ['-s', serial, 'shell', 'pidof', 'io.trainoracle.app.debug'],
+      { timeout: 5_000, encoding: 'utf8' }).trim(),
   });
-  const result = execFileSync(adb, ['-s', serial, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW',
-    '-c', 'android.intent.category.BROWSABLE', '-d', wake], { timeout: 30_000, encoding: 'utf8' });
-  writeFileSync('output/android-oauth-warm-resolver.txt', result);
-  const warmPid = execFileSync(adb, ['-s', serial, 'shell', 'pidof', 'io.trainoracle.app.debug'], { timeout: 5_000, encoding: 'utf8' }).trim();
-  if (warmPid !== coldPid) throw new Error('Warm OAuth intent replaced app process');
-  await page.waitForFunction(() => window.__trainOracleSmokeWakeObserved === true, null, { timeout: 15_000 });
-  writeFileSync('output/native-android-oauth-smoke.json', JSON.stringify({ coldIntentResolved: true, coldLaunchUrlObserved: true,
-    warmIntentResolved: true, warmResumeEventObserved: true, physicalDeviceVerified: false }) + '\n');
+  writeFileSync('output/native-android-oauth-smoke.json', JSON.stringify(receipt) + '\n');
 } finally {
   await browser.close();
 }
