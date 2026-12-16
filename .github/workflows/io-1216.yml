@@ -1,0 +1,84 @@
+name: Isolated store operation
+on:
+  push:
+    branches: [codex/io-store-1216]
+permissions:
+  contents: read
+jobs:
+  store:
+    if: github.actor == github.repository_owner && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 14
+    steps:
+      - name: Verify target and run scoped Apple operation
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          DEPLOY_CONFIG: ${{ secrets.IO_B2_DELIVERY_1216 }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const crypto = require("node:crypto"), fs=require("node:fs");
+          const cfg=JSON.parse(process.env.DEPLOY_CONFIG);
+          const check=(ok, reason)=>{if(!ok) throw Error(reason)};
+          const b64=obj=>Buffer.from(JSON.stringify(obj)).toString("base64url");
+          check(process.env.ASC_KEY_ID===cfg.key && process.env.ASC_ISSUER_ID===cfg.issuer,"Wrong API team");
+          const now=Math.floor(Date.now()/1000);
+          let jwt=b64({alg:"ES256",kid:cfg.key,typ:"JWT"})+"."+b64({iss:cfg.issuer,iat:now-30,exp:now+600,aud:"appstoreconnect-v1"});
+          jwt+="."+crypto.sign("sha256",Buffer.from(jwt),{key:Buffer.from(process.env.ASC_KEY_P8_BASE64,"base64"),dsaEncoding:"ieee-p1363"}).toString("base64url");
+          async function api(path,method="GET",data){
+           const r=await fetch("https://api.appstoreconnect.apple.com/v1/"+path,{method,redirect:"error",headers:{Authorization:"Bearer "+jwt,"Content-Type":"application/json"},body:data?JSON.stringify({data}):undefined});
+           const res=r.status===204?{}:await r.json();
+           if(!r.ok)throw Error(method+" "+path.split(/[?/]/)[0]+" "+r.status+" "+res.errors?.[0]?.code);
+           check(!res.links?.next,"Unexpected pagination");
+           return res.included?Object.assign(res.data,{included:res.included}):res.data;
+          }
+          async function main(){
+           const app=await api("apps/"+cfg.app);
+           check(app.id===cfg.app&&app.attributes.bundleId===cfg.bundle,"Wrong app");
+           async function find(){
+             const builds=await api("builds?filter[app]="+cfg.app+"&filter[version]=2&include=preReleaseVersion&limit=100");
+             for(const build of builds) {
+               const version=builds.included?.find(v=>v.type==="preReleaseVersions" && v.id===build.relationships.preReleaseVersion.data.id);check(version,"Guard version");
+               if(version.attributes.platform==="IOS" && version.attributes.version==="1.0.0")return build;
+             }
+           }
+           let current=await find();
+           if(!current&&cfg.upload){
+            const {execFileSync:run}=require("node:child_process");
+            const archive=Buffer.from(await (await fetch(cfg.url,{redirect:"error"})).arrayBuffer());
+            const sha=data=>crypto.createHash("sha256").update(data).digest("hex");
+            check(sha(archive)===cfg.zip,"Guard archive");
+            fs.writeFileSync("store.zip",archive);
+            run("unzip",["-q","store.zip","IORunning.ipa"]);
+            check(sha(fs.readFileSync("IORunning.ipa"))===cfg.ipa,"Guard binary");
+            run("unzip",["-q","IORunning.ipa","Payload/IORunning.app/Info.plist"]);
+            const field=name=>run("/usr/libexec/PlistBuddy",["-c","Print "+name,"Payload/IORunning.app/Info.plist"]).toString().trim();
+            check(field("CFBundleIdentifier")===cfg.bundle&&field("CFBundleShortVersionString")==="1.0.0"&&field("CFBundleVersion")==="2","Guard identity");
+            const keys=process.env.HOME+"/.appstoreconnect/private_keys";
+            fs.mkdirSync(keys,{recursive:true,mode:0o700});
+            const privateFile=keys+"/AuthKey_"+cfg.key+".p8";
+            fs.writeFileSync(privateFile,Buffer.from(process.env.ASC_KEY_P8_BASE64,"base64"),{mode:0o600});
+            try{
+              run("xcrun",["altool","--upload-app","--type","ios","--file","IORunning.ipa","--apiKey",cfg.key,"--apiIssuer",cfg.issuer,"--output-format","json"],{stdio:["ignore","pipe","pipe"],timeout:350000});
+              console.log("Delivery accepted");
+            }catch(err){
+              const detail=String(err.stdout)+String(err.stderr);
+              const codes=detail.match(/ITMS-\d+|VALIDATION_ERROR[.A-Z_]*|STATE_ERROR[.A-Z_]*/g);
+              console.log("Delivery failed",codes?.slice(0,5));throw Error("Check delivery");
+            }finally{fs.unlinkSync(privateFile)}
+           }
+           for(let i=0;i<24;i++){
+             current=await find();
+             if(current){
+               console.log("Build 2",current.attributes.processingState);
+               if(current.attributes.processingState==="VALID")return;
+               check(current.attributes.processingState==="PROCESSING","Check processing");
+             }
+             await new Promise(done=>setTimeout(done,12000));
+           }
+           console.log("Processing not confirmed yet");process.exitCode=1;
+          }
+          main().catch(e=>{console.error(/^(GET|Wrong|Unexpected|Guard|Check)/.test(e.message)?e.message:e.name);process.exitCode=1})
+          NODE
