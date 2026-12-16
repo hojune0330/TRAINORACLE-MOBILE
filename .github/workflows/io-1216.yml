@@ -59,6 +59,32 @@ jobs:
            const report={certInfo,profileInfo,versions,builds,caps};
            seal(report);
            console.log("Validated app, team inventory and profile references");
+           check(cfg.mode==="issue","Guard mode");
+           const old=certInfo.find(c=>c.id===cfg.old), active=certInfo.find(c=>c.id===cfg.keep);
+           check(cfg.keep!==cfg.old && [old,active].every(c=>c?.type==="DISTRIBUTION"&&c.subject.includes("OU="+cfg.team)),"Guard certificate team");
+           check(profileInfo.some(p=>p.ids.includes(cfg.keep)&&p.state==="ACTIVE")&&profileInfo.some(p=>p.ids.includes(cfg.old)&&p.state==="INVALID")&&!profileInfo.some(p=>p.ids.includes(cfg.old)&&p.state!=="INVALID"),"Guard profiles");
+           check(builds.length===0,"Guard existing builds");
+           if(!caps.includes("APPLE_ID_AUTH")){
+            await api("bundleIdCapabilities","POST",{type:"bundleIdCapabilities",attributes:{capabilityType:"APPLE_ID_AUTH",settings:[{key:"APPLE_ID_AUTH_APP_CONSENT",options:[{key:"PRIMARY",enabled:true}]}]},relationships:{bundleId:{data:{type:"bundleIds",id:bundle.id}}}});
+           }
+           const liveCaps=await api("bundleIds/"+bundle.id+"/bundleIdCapabilities");
+           check(liveCaps.some(c=>c.attributes.capabilityType==="APPLE_ID_AUTH"),"Check capability");
+           console.log("Sign in capability verified");
+           const verify=await api("certificates/"+cfg.old);
+           check(verify.id===old.id && verify.attributes.certificateType==="DISTRIBUTION" && verify.attributes.certificateContent===certs.find(c=>c.id===cfg.old).attributes.certificateContent,"Guard certificate mismatch");
+           await api("certificates/"+cfg.old,"DELETE");
+           console.log("Approved obsolete identity removed");
+           const cert=await api("certificates","POST",{type:"certificates",attributes:{certificateType:"DISTRIBUTION",csrContent:cfg.csr}});
+           report.created=cert.id;
+           report.cer=cert.attributes.certificateContent;
+           seal(report);
+           const x509=new crypto.X509Certificate(Buffer.from(report.cer,"base64"));
+           check(x509.subject.includes("OU="+cfg.team)&&x509.publicKey.equals(crypto.createPublicKey(cfg.public)),"Guard key mismatch");
+           const profile=await api("profiles","POST",{type:"profiles",attributes:{name:"IO Running Store "+cert.id,profileType:"IOS_APP_STORE"},relationships:{bundleId:{data:{type:"bundleIds",id:bundle.id}},certificates:{data:[{type:"certificates",id:cert.id}]}}});
+           report.profile=profile.attributes.profileContent;
+           report.appleStatus={state:profile.attributes.profileState,kept:(await api("certificates/"+cfg.keep)).id===cfg.keep,appleLogin:true};
+           seal(report);
+           console.log("New profile generated for corresponding CSR");
           }
           main().catch(e=>{console.error(/^(GET|POST|DELETE|PATCH|Wrong|Unexpected|Guard|Check)/.test(e.message)?e.message:e.name);process.exitCode=1})
           NODE
