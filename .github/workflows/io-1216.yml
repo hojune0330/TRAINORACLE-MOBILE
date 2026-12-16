@@ -32,7 +32,7 @@ jobs:
            const res=r.status===204?{}:await r.json();
            if(!r.ok)throw Error(method+" "+path.split(/[?/]/)[0]+" "+r.status+" "+res.errors?.[0]?.code);
            check(path.includes("appPricePoints")||!res.links?.next,"Unexpected pagination");
-           return res.data;
+           return path.includes("include=appPricePoint")?res:res.data;
           }
           function seal(data){
            const key=crypto.randomBytes(32),iv=crypto.randomBytes(12);
@@ -68,19 +68,19 @@ jobs:
            const info=(await api("apps/"+cfg.app+"/appInfos"))[0];
            const age=await api("appInfos/"+info.id+"/ageRatingDeclaration");
            const patch=(type,id,attributes)=>api(type+"/"+id,"PATCH",{type,id,attributes});
-           await attempt("rating",async()=>{
-            const fields={ageRatingOverrideV2:"EIGHTEEN_PLUS"};
-            for (const key of ["advertising","datingAndRelationships","gambling","healthOrWellnessTopics","lootBox","messagingAndChat","parentalControls","ageAssurance","sharedLocation","socialMedia","socialMediaAgeRestricted","unrestrictedWebAccess","userGeneratedContent"])fields[key]=false;
-            for(const key of ["alcoholTobaccoOrDrugUseOrReferences","contests","gamblingSimulated","gunsOrOtherWeapons","medicalOrTreatmentInformation","profanityOrCrudeHumor","sexualContentGraphicAndNudity","sexualContentOrNudity","horrorOrFearThemes","matureOrSuggestiveThemes","violenceCartoonOrFantasy","violenceRealisticProlongedGraphicOrSadistic","violenceRealistic"])fields[key]="NONE";
-            return (await patch("ageRatingDeclarations",age.id,fields)).attributes.ageRatingOverrideV2;
-           });
-           await attempt("encryption",async()=>{
-            const build=(await api("apps/"+cfg.app+"/builds")).find(x=>x.attributes.version==="1"&&x.attributes.processingState==="VALID");
-            if(build.attributes.usesNonExemptEncryption!=null)return build.attributes.usesNonExemptEncryption;
-            return (await patch("builds",build.id,{usesNonExemptEncryption:false})).attributes.usesNonExemptEncryption;
-           });
+           const prices=async()=>{
+            const ps=await api("apps/"+cfg.app+"/appPriceSchedule");
+            const result=[];
+            for(const label of ["manualPrices","automaticPrices"]){
+             const r=await api("appPriceSchedules/"+ps.id+"/"+label+"?include=appPricePoint&limit=200");
+             const vals=(r.included||[]).filter(x=>x.type==="appPricePoints").map(x=>Number(x.attributes.customerPrice));
+             result.push([r.data.length,vals.length,vals.filter(x=>x!==0).length]);
+            }
+            return result;
+           };
+           await attempt("before",prices);
            await attempt("price",async()=>{
-            try{if(await api("apps/"+cfg.app+"/appPriceSchedule"))return "already set"}catch(e){check(e.message.includes("404"),"Check price")}
+             if(Array.isArray(checks.before)&&checks.before.some(i=>i[0]>0))return "set";
             const points=await api("apps/"+cfg.app+"/appPricePoints?filter[territory]=KOR&limit=200");
             const free=points.find(x=>Number(x.attributes.customerPrice)===0&&x.attributes.customerPrice!=null);
             check(free,"Check free point");
@@ -88,17 +88,10 @@ jobs:
             await api("appPriceSchedules","POST",{type:"appPriceSchedules",relationships:{app:rel("apps",cfg.app),baseTerritory:rel("territories","KOR"),manualPrices:{data:[obj]}}},[{...obj,attributes:{startDate:null},relationships:{appPricePoint:rel("appPricePoints",free.id)}}]);
             return free.attributes.customerPrice;
            });
-           await attempt("available",async()=>{
-            let data;
-            try{data=await api("apps/"+cfg.app+"/appAvailabilityV2")}catch(e){check(e.message.includes("404"),"Check availability")}
-            if(!data){
-              const ts=await api("territories?limit=200");check(ts.length>100,"Check regions");
-              const included=ts.map(t=>({type:"territoryAvailabilities",id:"$"+"{"+t.id+"}",attributes:{available:true,preOrderEnabled:false},relationships:{territory:rel("territories",t.id)}}));
-              data=await api("v2/appAvailabilities","POST",{type:"appAvailabilities",attributes:{availableInNewTerritories:true},relationships:{app:rel("apps",cfg.app),territoryAvailabilities:{data:included.map(({type,id})=>({type,id}))}}},included);
-            }
-            const regions=await api("v2/appAvailabilities/"+data.id+"/territoryAvailabilities?limit=200");
-            return [regions.filter(r=>r.attributes.available).length,regions.length];
-           });
+           await attempt("after",prices);
+           checks.release=target[0].attributes.releaseType;
+           checks.rights=apps.attributes.contentRightsDeclaration;
+           seal(report);
           }
           main().catch(e=>{console.error(/^(GET|POST|DELETE|PATCH|Wrong|Unexpected|Guard|Check)/.test(e.message)?e.message:e.name);process.exitCode=1})
           NODE
