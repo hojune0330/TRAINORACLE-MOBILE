@@ -15,7 +15,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
-          DEPLOY_CONFIG: ${{ secrets.IO_B2_DELIVERY_1216 }}
+          DEPLOY_CONFIG: ${{ secrets.IO_B3_DELIVERY_1216 }}
         shell: bash
         run: |
           node <<'NODE'
@@ -38,7 +38,7 @@ jobs:
            const app=await api("apps/"+cfg.app);
            check(app.id===cfg.app&&app.attributes.bundleId===cfg.bundle,"Wrong app");
            async function find(){
-             const builds=await api("builds?filter[app]="+cfg.app+"&filter[version]=2&include=preReleaseVersion&limit=100");
+             const builds=await api("builds?filter[app]="+cfg.app+"&filter[version]=3&include=preReleaseVersion&limit=100");
              for(const build of builds) {
                const version=builds.included?.find(v=>v.type==="preReleaseVersions" && v.id===build.relationships.preReleaseVersion.data.id);check(version,"Guard version");
                if(version.attributes.platform==="IOS" && version.attributes.version==="1.0.0")return build;
@@ -55,7 +55,7 @@ jobs:
             check(sha(fs.readFileSync("IORunning.ipa"))===cfg.ipa,"Guard binary");
             run("unzip",["-q","IORunning.ipa","Payload/IORunning.app/Info.plist"]);
             const field=name=>run("/usr/libexec/PlistBuddy",["-c","Print "+name,"Payload/IORunning.app/Info.plist"]).toString().trim();
-            check(field("CFBundleIdentifier")===cfg.bundle&&field("CFBundleShortVersionString")==="1.0.0"&&field("CFBundleVersion")==="2","Guard identity");
+            check(field("CFBundleIdentifier")===cfg.bundle&&field("CFBundleShortVersionString")==="1.0.0"&&field("CFBundleVersion")==="3","Guard identity");
             const keys=process.env.HOME+"/.appstoreconnect/private_keys";
             fs.mkdirSync(keys,{recursive:true,mode:0o700});
             const privateFile=keys+"/AuthKey_"+cfg.key+".p8";
@@ -72,7 +72,7 @@ jobs:
            for(let i=0;i<24;i++){
              current=await find();
              if(current){
-               console.log("Build 2",current.attributes.processingState);
+               console.log("Build 3",current.attributes.processingState);
                if(current.attributes.processingState==="VALID")return;
                check(current.attributes.processingState==="PROCESSING","Check processing");
              }
