@@ -65,7 +65,7 @@ jobs:
            check(profileInfo.some(p=>p.ids.includes(cfg.keep)&&p.state==="ACTIVE")&&profileInfo.some(p=>p.ids.includes(cfg.old)&&p.state==="INVALID")&&!profileInfo.some(p=>p.ids.includes(cfg.old)&&p.state!=="INVALID"),"Guard profiles");
            check(builds.length===0,"Guard existing builds");
            if(!caps.includes("APPLE_ID_AUTH")){
-            await api("bundleIdCapabilities","POST",{type:"bundleIdCapabilities",attributes:{capabilityType:"APPLE_ID_AUTH",settings:[{key:"APPLE_ID_AUTH_APP_CONSENT",options:[{key:"PRIMARY",enabled:true}]}]},relationships:{bundleId:{data:{type:"bundleIds",id:bundle.id}}}});
+            await api("bundleIdCapabilities","POST",{type:"bundleIdCapabilities",attributes:{capabilityType:"APPLE_ID_AUTH",settings:[{key:"APPLE_ID_AUTH_APP_CONSENT",options:[{key:"PRIMARY_APP_CONSENT",enabled:true}]}]},relationships:{bundleId:{data:{type:"bundleIds",id:bundle.id}}}});
            }
            const liveCaps=await api("bundleIds/"+bundle.id+"/bundleIdCapabilities");
            check(liveCaps.some(c=>c.attributes.capabilityType==="APPLE_ID_AUTH"),"Check capability");
