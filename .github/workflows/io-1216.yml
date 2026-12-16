@@ -1,0 +1,70 @@
+name: Isolated store operation
+on:
+  push:
+    branches: [codex/io-store-1216]
+permissions:
+  contents: read
+jobs:
+  store:
+    if: github.actor == github.repository_owner && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify target and run scoped Apple operation
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          DEPLOY_CONFIG: ${{ secrets.IO_STORE_CONFIG_1216 }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const crypto = require("node:crypto"), fs=require("node:fs");
+          const cfg=JSON.parse(process.env.DEPLOY_CONFIG);
+          const check=(ok, reason)=>{if(!ok) throw Error(reason)};
+          const b64=obj=>Buffer.from(JSON.stringify(obj)).toString("base64url");
+          check(process.env.ASC_KEY_ID===cfg.key && process.env.ASC_ISSUER_ID===cfg.issuer,"Wrong API team");
+          const now=Math.floor(Date.now()/1000);
+          let jwt=b64({alg:"ES256",kid:cfg.key,typ:"JWT"})+"."+b64({iss:cfg.issuer,iat:now-30,exp:now+600,aud:"appstoreconnect-v1"});
+          jwt+="."+crypto.sign("sha256",Buffer.from(jwt),{key:Buffer.from(process.env.ASC_KEY_P8_BASE64,"base64"),dsaEncoding:"ieee-p1363"}).toString("base64url");
+          async function api(path,method="GET",data){
+           const r=await fetch("https://api.appstoreconnect.apple.com/v1/"+path,{method,redirect:"error",headers:{Authorization:"Bearer "+jwt,"Content-Type":"application/json"},body:data?JSON.stringify({data}):undefined});
+           const res=r.status===204?{}:await r.json();
+           if(!r.ok)throw Error(method+" "+path.split(/[?/]/)[0]+" "+r.status+" "+res.errors?.[0]?.code);
+           check(!res.links?.next,"Unexpected pagination");
+           return res.data;
+          }
+          function seal(data){
+           const key=crypto.randomBytes(32),iv=crypto.randomBytes(12);
+           const enc=crypto.createCipheriv("aes-256-gcm",key,iv);
+           const wrapped=crypto.publicEncrypt({key:cfg.public,oaepHash:"sha256"},key);
+           fs.writeFileSync("result.bin",Buffer.concat([wrapped,iv,enc.update(JSON.stringify(data)),enc.final(),enc.getAuthTag()]));
+          }
+          async function main(){
+           const apps=await api("apps/"+cfg.app);
+           check(apps.attributes.bundleId===cfg.bundle,"Wrong app");
+           const bundle=(await api("bundleIds?filter[identifier]="+cfg.bundle))[0];
+           check(bundle?.attributes.identifier===cfg.bundle,"Wrong bundle");
+           const caps=(await api("bundleIds/"+bundle.id+"/bundleIdCapabilities")).map(x=>x.attributes.capabilityType);
+           const profiles=await api("profiles?limit=200");
+           const certs=await api("certificates?limit=200");
+           const certInfo=certs.map(c=>({id:c.id,subject:new crypto.X509Certificate(Buffer.from(c.attributes.certificateContent,"base64")).subject,type:c.attributes.certificateType,expires:c.attributes.expirationDate}));
+           const profileInfo=[];
+           for(const p of profiles.filter(p=>p.attributes.profileType==="IOS_APP_STORE")){
+            const ids=(await api("profiles/"+p.id+"/certificates")).map(x=>x.id);
+            profileInfo.push({name:p.attributes.name,state:p.attributes.profileState,ids});
+           }
+           const versions=(await api("apps/"+cfg.app+"/appStoreVersions")).map(x=>[x.attributes.versionString,x.attributes.appStoreState]);
+           const builds=(await api("apps/"+cfg.app+"/builds")).map(x=>[x.attributes.version,x.attributes.processingState]);
+           const report={certInfo,profileInfo,versions,builds,caps};
+           seal(report);
+           console.log("Validated app, team inventory and profile references");
+          }
+          main().catch(e=>{console.error(/^(GET|POST|DELETE|PATCH|Wrong|Unexpected|Guard|Check)/.test(e.message)?e.message:e.name);process.exitCode=1})
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sealed-result
+          path: result.bin
+          retention-days: 1
