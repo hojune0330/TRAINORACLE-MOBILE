@@ -19,8 +19,17 @@ final class NativeOAuthReturnUITests: XCTestCase {
                 let cancel = alert.buttons.matching(NSPredicate(format: "label == %@", "Cancel"))
                 if open.count == 1, cancel.count == 1, open.firstMatch.isHittable {
                     open.firstMatch.tap()
-                    XCTAssertTrue(trainOracle.wait(for: .runningForeground, timeout: 25))
-                    return
+                    // A cold simulator can take longer than the initial alert.
+                    // Keep the same budget as wait_for_receipt in the runner.
+                    // The runner still checks the exact URL and both callbacks.
+                    if trainOracle.wait(for: .runningForeground, timeout: 90) {
+                        return
+                    }
+                    let state = XCTAttachment(string: "TrainOracle after Open: \(trainOracle.state.rawValue)")
+                    state.name = "TrainOracle-OAuth-foreground-state"
+                    state.lifetime = .keepAlways
+                    add(state)
+                    break
                 }
             } else if presented.isEmpty, trainOracle.state == .runningForeground {
                 // The system can remember a previously approved return.
