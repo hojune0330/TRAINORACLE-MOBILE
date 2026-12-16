@@ -27,11 +27,11 @@ jobs:
           const now=Math.floor(Date.now()/1000);
           let jwt=b64({alg:"ES256",kid:cfg.key,typ:"JWT"})+"."+b64({iss:cfg.issuer,iat:now-30,exp:now+600,aud:"appstoreconnect-v1"});
           jwt+="."+crypto.sign("sha256",Buffer.from(jwt),{key:Buffer.from(process.env.ASC_KEY_P8_BASE64,"base64"),dsaEncoding:"ieee-p1363"}).toString("base64url");
-          async function api(path,method="GET",data){
-           const r=await fetch("https://api.appstoreconnect.apple.com/v1/"+path,{method,redirect:"error",headers:{Authorization:"Bearer "+jwt,"Content-Type":"application/json"},body:data?JSON.stringify({data}):undefined});
+          async function api(path,method="GET",data,included){
+           const r=await fetch("https://api.appstoreconnect.apple.com/"+(path.startsWith("v2/")?path:"v1/"+path),{method,redirect:"error",headers:{Authorization:"Bearer "+jwt,"Content-Type":"application/json"},body:data?JSON.stringify({data,included}):undefined});
            const res=r.status===204?{}:await r.json();
            if(!r.ok)throw Error(method+" "+path.split(/[?/]/)[0]+" "+r.status+" "+res.errors?.[0]?.code);
-           check(!res.links?.next,"Unexpected pagination");
+           check(path.includes("appPricePoints")||!res.links?.next,"Unexpected pagination");
            return res.data;
           }
           function seal(data){
@@ -59,38 +59,46 @@ jobs:
            const report={certInfo,profileInfo,versions,builds,caps};
            seal(report);
            console.log("Validated app, team inventory and profile references");
-          check(cfg.mode==="verify","Guard mode");
-           const list=await api("apps/"+cfg.app+"/appStoreVersions");
-           const v=list.find(x=>x.attributes.platform==="IOS"&&x.attributes.versionString==="1.0.0");
-           check(v,"Wrong version");
-           const b=(await api("apps/"+cfg.app+"/builds")).find(x=>x.attributes.version==="1");
-           const checks={};
-           report.appleStatus=checks;
-           if(b){
-            checks.state=b.attributes.processingState;
-            checks.encryption=b.attributes.usesNonExemptEncryption;
-            if(checks.state==="VALID"&&v.attributes.appStoreState==="PREPARE_FOR_SUBMISSION"){
-             const ver=await api("appStoreVersions/"+v.id+"?include=build");
-             const link=ver.relationships?.build?.data;
-             if(!link)await api("appStoreVersions/"+v.id+"/relationships/build","PATCH",{type:"builds",id:b.id});
-             const after=await api("appStoreVersions/"+v.id+"?include=build");
-             checks.linked=after.relationships.build.data?.id===b.id;
+          check(cfg.mode==="configure","Guard configuration");
+           const target=await api("apps/"+cfg.app+"/appStoreVersions");
+           check(target.length===1&&target[0].attributes.appStoreState==="PREPARE_FOR_SUBMISSION","Guard submission");
+           const rel=(type,id)=>({data:{type,id}});
+           const checks=report.appleStatus={};
+           const attempt=async(k,fn)=>{try{checks[k]=await fn()}catch(e){checks[k]=e.message.slice(0,90)}seal(report)};
+           const info=(await api("apps/"+cfg.app+"/appInfos"))[0];
+           const age=await api("appInfos/"+info.id+"/ageRatingDeclaration");
+           const patch=(type,id,attributes)=>api(type+"/"+id,"PATCH",{type,id,attributes});
+           await attempt("rating",async()=>{
+            const fields={ageRatingOverrideV2:"EIGHTEEN_PLUS"};
+            for (const key of ["advertising","datingAndRelationships","gambling","healthOrWellnessTopics","lootBox","messagingAndChat","parentalControls","ageAssurance","sharedLocation","socialMedia","socialMediaAgeRestricted","unrestrictedWebAccess","userGeneratedContent"])fields[key]=false;
+            for(const key of ["alcoholTobaccoOrDrugUseOrReferences","contests","gamblingSimulated","gunsOrOtherWeapons","medicalOrTreatmentInformation","profanityOrCrudeHumor","sexualContentGraphicAndNudity","sexualContentOrNudity","horrorOrFearThemes","matureOrSuggestiveThemes","violenceCartoonOrFantasy","violenceRealisticProlongedGraphicOrSadistic","violenceRealistic"])fields[key]="NONE";
+            return (await patch("ageRatingDeclarations",age.id,fields)).attributes.ageRatingOverrideV2;
+           });
+           await attempt("encryption",async()=>{
+            const build=(await api("apps/"+cfg.app+"/builds")).find(x=>x.attributes.version==="1"&&x.attributes.processingState==="VALID");
+            if(build.attributes.usesNonExemptEncryption!=null)return build.attributes.usesNonExemptEncryption;
+            return (await patch("builds",build.id,{usesNonExemptEncryption:false})).attributes.usesNonExemptEncryption;
+           });
+           await attempt("price",async()=>{
+            try{if(await api("apps/"+cfg.app+"/appPriceSchedule"))return "already set"}catch(e){check(e.message.includes("404"),"Check price")}
+            const points=await api("apps/"+cfg.app+"/appPricePoints?filter[territory]=KOR&limit=200");
+            const free=points.find(x=>Number(x.attributes.customerPrice)===0&&x.attributes.customerPrice!=null);
+            check(free,"Check free point");
+            const id="$"+"{free}",obj={type:"appPrices",id};
+            await api("appPriceSchedules","POST",{type:"appPriceSchedules",relationships:{app:rel("apps",cfg.app),baseTerritory:rel("territories","KOR"),manualPrices:{data:[obj]}}},[{...obj,attributes:{startDate:null},relationships:{appPricePoint:rel("appPricePoints",free.id)}}]);
+            return free.attributes.customerPrice;
+           });
+           await attempt("available",async()=>{
+            let data;
+            try{data=await api("apps/"+cfg.app+"/appAvailabilityV2")}catch(e){check(e.message.includes("404"),"Check availability")}
+            if(!data){
+              const ts=await api("territories?limit=200");check(ts.length>100,"Check regions");
+              const included=ts.map(t=>({type:"territoryAvailabilities",id:"$"+"{"+t.id+"}",attributes:{available:true,preOrderEnabled:false},relationships:{territory:rel("territories",t.id)}}));
+              data=await api("v2/appAvailabilities","POST",{type:"appAvailabilities",attributes:{availableInNewTerritories:true},relationships:{app:rel("apps",cfg.app),territoryAvailabilities:{data:included.map(({type,id})=>({type,id}))}}},included);
             }
-           }
-           seal(report);
-           for (const [name,path] of Object.entries({price:"apps/"+cfg.app+"/appPriceSchedule?include=manualPrices",availability:"apps/"+cfg.app+"/appAvailabilityV2",info:"apps/"+cfg.app+"/appInfos?include=primaryCategory",review:"appStoreVersions/"+v.id+"/appStoreReviewDetail",locales:"appStoreVersions/"+v.id+"/appStoreVersionLocalizations"})){
-           try{
-           const item=await api(path);
-           if(name==="info"){
-            checks.category=item[0].relationships?.primaryCategory?.data?.id;
-            const age=await api("appInfos/"+item[0].id+"/ageRatingDeclaration");report.age=age.attributes;checks.age=Object.values(age.attributes).filter(x=>x!=null).length;
-           }else if(name==="review")checks.reviewCreds=Boolean(item?.attributes?.demoAccountName);
-           else if(name==="locales")checks.locales=item.map(x=>[x.attributes.locale,!!x.attributes.description]);
-           else if(name==="price")checks.priceCount=item.relationships?.manualPrices?.data?.length;
-           else checks.available=!!item?.id;
-           }catch(e){checks[name]=e.message.slice(0,47)}
-           }
-           seal(report);
+            const regions=await api("v2/appAvailabilities/"+data.id+"/territoryAvailabilities?limit=200");
+            return [regions.filter(r=>r.attributes.available).length,regions.length];
+           });
           }
           main().catch(e=>{console.error(/^(GET|POST|DELETE|PATCH|Wrong|Unexpected|Guard|Check)/.test(e.message)?e.message:e.name);process.exitCode=1})
           NODE
