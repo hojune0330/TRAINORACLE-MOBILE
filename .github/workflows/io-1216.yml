@@ -7,7 +7,7 @@ permissions:
 jobs:
   store:
     if: github.actor == github.repository_owner && github.run_attempt == 1
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - name: Verify target and run scoped Apple operation
