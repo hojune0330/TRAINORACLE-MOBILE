@@ -39,8 +39,21 @@ xcodebuild archive -quiet -project ios/App/App.xcodeproj -scheme App -configurat
   -destination 'generic/platform=iOS' -archivePath "$archive" DEVELOPMENT_TEAM="$TEAM_ID" \
   CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
 app="$archive/Products/Applications/App.app"
+# A local archive without a development profile can have no entitlement blob.
+# Sign only the locally built target with the generated read-only preview plan.
+plan=ios/App/App/TrainOracleHealth.entitlements
+python3 - "$plan" <<'PY'
+import plistlib,sys
+with open(sys.argv[1],'rb') as f:
+    requested=plistlib.load(f)
+if requested != {'com.apple.developer.healthkit': True}:
+    raise SystemExit('Unexpected HealthKit entitlements')
+PY
+codesign --force --sign - --generate-entitlement-der --entitlements "$plan" "$app"
 codesign --verify --strict "$app"
 codesign -d --entitlements - "$app" > "$work/entitlements.plist"
+plutil -lint "$work/entitlements.plist" "$app/Info.plist"
+test -s "$work/entitlements.plist"
 python3 - "$app/Info.plist" "$work/entitlements.plist" <<'PY'
 import os,sys,plistlib
 info,ent = [plistlib.load(open(path,'rb')) for path in sys.argv[1:]]
@@ -48,8 +61,7 @@ assert info['CFBundleIdentifier']==os.environ['BUNDLE_ID']
 assert info['CFBundleShortVersionString']=='1.0.0' and str(info['CFBundleVersion'])=='4'
 assert info['NSHealthShareUsageDescription'] and info['NSHealthUpdateUsageDescription']
 assert ent['com.apple.developer.healthkit'] is True
-if 'com.apple.developer.team-identifier' in ent:
-    assert ent['com.apple.developer.team-identifier']==os.environ['TEAM_ID']
+assert set(ent)=={'com.apple.developer.healthkit'}
 assert info['ITSAppUsesNonExemptEncryption'] is False
 print('Verified local HealthKit archive 1.0.0 (4), distribution signing pending')
 PY
