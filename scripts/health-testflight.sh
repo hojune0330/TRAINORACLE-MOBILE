@@ -33,9 +33,11 @@ plist=ios/App/App/Info.plist
 auth=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_FILE" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 archive="$work/App.xcarchive"
 xcodebuild -version
+# Archive locally without registering test devices. Only the App Store Connect
+# export can request Apple provisioning and apply the distribution signature.
 xcodebuild archive -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" DEVELOPMENT_TEAM="$TEAM_ID" \
-  CODE_SIGN_STYLE=Automatic "${auth[@]}"
+  CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
 app="$archive/Products/Applications/App.app"
 codesign --verify --strict "$app"
 codesign -d --entitlements - "$app" > "$work/entitlements.plist"
@@ -46,9 +48,10 @@ assert info['CFBundleIdentifier']==os.environ['BUNDLE_ID']
 assert info['CFBundleShortVersionString']=='1.0.0' and str(info['CFBundleVersion'])=='4'
 assert info['NSHealthShareUsageDescription'] and info['NSHealthUpdateUsageDescription']
 assert ent['com.apple.developer.healthkit'] is True
-assert ent['com.apple.developer.team-identifier']==os.environ['TEAM_ID']
+if 'com.apple.developer.team-identifier' in ent:
+    assert ent['com.apple.developer.team-identifier']==os.environ['TEAM_ID']
 assert info['ITSAppUsesNonExemptEncryption'] is False
-print('Verified TrainOracle HealthKit archive 1.0.0 (4)')
+print('Verified local HealthKit archive 1.0.0 (4), distribution signing pending')
 PY
 cat > "$work/options.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
