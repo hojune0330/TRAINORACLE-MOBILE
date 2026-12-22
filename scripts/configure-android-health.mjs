@@ -48,12 +48,7 @@ export function planAndroidHealth(input, { enabled = false, previewEnabled = fal
     runtimeOutput = JSON.stringify(cap, null, 2) + '\n';
   }
   if (!kotlinTemplate?.startsWith('package __APP_ID__') || !kotlinTemplate.includes('@CapacitorPlugin(name = "NativeHealth")') || !kotlinTemplate.includes('UNREVIEWED') || !/private fun enter\(call: PluginCall\)\s*\{\s*call\.release\(bridge\)\s*\}/.test(kotlinTemplate) || !kotlinTemplate.includes('private const val OFFLINE_PREVIEW_ENABLED = false')) throw new Error('Expected reviewed Kotlin candidate');
-  const root = once(rootGradle, `classpath 'com.android.tools.build:gradle:${agpVersion}'`, `classpath 'com.android.tools.build:gradle:${agpVersion}'\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20'`);
-  let app = once(appGradle, "apply plugin: 'com.android.application'", "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.android'");
-  app = once(app, 'dependencies {', 'dependencies {\n    implementation "androidx.webkit:webkit:1.14.0"\n    implementation "androidx.health.connect:connect-client:1.1.0"\n    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"');
-  app += '\n// Candidate requires JDK 21, matching Capacitor 8 Java target.\nkotlin { jvmToolchain(21) }\n';
-  let xml = once(manifest, '<application', '<uses-permission android:name="android.permission.health.READ_EXERCISE" />\n    <queries><package android:name="com.google.android.apps.healthdata" /></queries>\n    <application');
-  xml = once(xml, '</application>', `  <activity android:name=".HealthPermissionsRationaleActivity" android:exported="true">\n      <intent-filter><action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" /></intent-filter>\n    </activity>\n    <activity-alias android:name="ViewPermissionUsageActivity" android:exported="true" android:targetActivity=".HealthPermissionsRationaleActivity" android:permission="android.permission.START_VIEW_PERMISSION_USAGE">\n      <intent-filter><action android:name="android.intent.action.VIEW_PERMISSION_USAGE" /><category android:name="android.intent.category.HEALTH_PERMISSIONS" /></intent-filter>\n    </activity-alias>\n  </application>`);
+  const {root,app,xml} = readOnlyHealthResources({rootGradle,appGradle,manifest,agpVersion});
   const main = once(mainActivity, 'registerPlugin(NativeDocumentsPlugin.class);', 'registerPlugin(NativeDocumentsPlugin.class);\n        registerPlugin(NativeHealthPlugin.class);');
   const java = 'app/src/main/java/' + appId.replaceAll('.', '/');
   return Object.freeze({ enabled: true, healthInvocationEnabled: previewEnabled, publicCapacitorInvocationEnabled: false, runtimeConfigPath: previewEnabled ? runtimePath : null, startupStrategy: 'capacitor-8.5.3-eager-pluginhandle-before-loadWebView', startupRuntimeVerified: false, disabledReason: previewEnabled ? null : 'PREVIEW_OPT_IN_REQUIRED', reviewStatus: 'UNREVIEWED', nativeCompilation: 'not-executed', files: Object.freeze({
@@ -61,6 +56,17 @@ export function planAndroidHealth(input, { enabled = false, previewEnabled = fal
     ...(previewEnabled ? { [runtimePath]: runtimeOutput } : {}),
     [java + '/MainActivity.java']: main, [java + '/NativeHealthPlugin.kt']: kotlinTemplate.replaceAll('__APP_ID__', appId).replace('private const val OFFLINE_PREVIEW_ENABLED = false', 'private const val OFFLINE_PREVIEW_ENABLED = ' + previewEnabled)
   }) });
+}
+
+// Shared build resources only. No WebView plugin or account configuration here.
+export function readOnlyHealthResources({rootGradle,appGradle,manifest,agpVersion}) {
+  const root = once(rootGradle, `classpath 'com.android.tools.build:gradle:${agpVersion}'`, `classpath 'com.android.tools.build:gradle:${agpVersion}'\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20'`);
+  let app = once(appGradle, "apply plugin: 'com.android.application'", "apply plugin: 'com.android.application'\napply plugin: 'org.jetbrains.kotlin.android'");
+  app = once(app, 'dependencies {', 'dependencies {\n    implementation "androidx.webkit:webkit:1.14.0"\n    implementation "androidx.health.connect:connect-client:1.1.0"\n    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"');
+  app += '\n// Candidate requires JDK 21, matching Capacitor 8 Java target.\nkotlin { jvmToolchain(21) }\n';
+  let xml = once(manifest, '<application', '<uses-permission android:name="android.permission.health.READ_EXERCISE" />\n    <queries><package android:name="com.google.android.apps.healthdata" /></queries>\n    <application');
+  xml = once(xml, '</application>', `  <activity android:name=".HealthPermissionsRationaleActivity" android:exported="true">\n      <intent-filter><action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" /></intent-filter>\n    </activity>\n    <activity-alias android:name="ViewPermissionUsageActivity" android:exported="true" android:targetActivity=".HealthPermissionsRationaleActivity" android:permission="android.permission.START_VIEW_PERMISSION_USAGE">\n      <intent-filter><action android:name="android.intent.action.VIEW_PERMISSION_USAGE" /><category android:name="android.intent.category.HEALTH_PERMISSIONS" /></intent-filter>\n    </activity-alias>\n  </application>`);
+  return {root,app,xml};
 }
 
 /** Executable JSON-side schema reference, NOT a native ingress/authorization mechanism. */

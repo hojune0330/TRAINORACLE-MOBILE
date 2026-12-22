@@ -42,8 +42,11 @@ export function onlineEnvironmentOverrides(environment = {}, { receipt = false }
   if (receipt ? key !== PUBLIC_KEY_RECEIPT : !isSupabasePublicClientKey(key)) {
     throw new Error('Expected a Supabase publishable or legacy anon client key');
   }
+  const includeCoros = environment.VITE_FEATURE_COROS_MCP === 'true';
+  if (includeCoros && environment.VITE_KILL_COROS_MCP !== 'false') throw Error('Explicit COROS release settings required');
   return {
     ...APPROVALS,
+    ...(includeCoros ? { VITE_FEATURE_COROS_MCP: 'true', VITE_KILL_COROS_MCP: 'false' } : {}),
     VITE_SUPABASE_URL: origin,
     VITE_SUPABASE_ANON_KEY: key,
     VITE_GARMIN_INTEGRATION_URL: origin + '/functions/v1/garmin-integration',
