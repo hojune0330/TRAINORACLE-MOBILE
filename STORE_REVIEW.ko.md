@@ -1,6 +1,6 @@
 # TrainOracle 첫 심사 준비
 
-대상은 iOS와 Android의 Garmin 온라인 버전 1.0.0입니다. 앱 ID는 `io.trainoracle.app`입니다. 이 문서는 제출 초안입니다. 서명본, 실기기 검수 결과와 각 스토어의 접수 상태는 따로 확인합니다.
+대상은 iOS와 Android 통합 버전 1.0.0입니다. 앱 ID는 `io.trainoracle.app`입니다. 이 문서는 제출 초안입니다. 서명본, 실기기 검수 결과와 각 스토어의 접수 상태는 따로 확인합니다.
 
 ## 스토어 소개 문구
 
@@ -15,6 +15,13 @@
 Garmin을 사용한다면 계정에 로그인한 뒤 온라인 보관에 동의하고 Garmin을 연결해 주세요. 연결을 승인한 뒤 Garmin Connect에 새로 올라온 운동은 바로 일지에 저장하거나, 내용을 먼저 확인하고 저장할 수 있어요. 이미 올라온 운동은 파일로 가져올 수 있어요.
 
 Garmin을 연결하지 않아도 이 기기에서 훈련 일지를 쓸 수 있어요.
+
+COROS를 쓰면 최근 7일의 운동을 직접 불러와 확인할 수 있어요. 일지에는 자동으로 저장되지 않아요.
+
+### 각 스토어에 추가할 문장
+
+- iPhone에서는 Apple 건강에 기록된 최근 30일의 달리기를 이 기기에서만 볼 수 있어요.
+- Android에서는 삼성 헬스 등이 Health Connect에 공유한 최근 30일의 운동을 이 기기에서만 볼 수 있어요.
 
 ## 심사 담당자용 안내 초안
 
@@ -32,7 +39,21 @@ Garmin을 연결하지 않아도 이 기기에서 훈련 일지를 쓸 수 있�
 - 공개용 이미지에 실계정 이메일, 동선, 건강 기록, 토큰이 보이지 않는지 확인합니다. 앱 화면, 지원 연락처, 개인정보처리방침, 웹에서 계정 삭제를 요청할 수 있는 경로를 최종 서비스에서 확인합니다.
 - [Apple 심사 지침](https://developer.apple.com/app-store/review/guidelines/)과 [Google Play 심사 준비](https://support.google.com/googleplay/android-developer/answer/9859455)를 기준으로 접근 방법과 실제 시험 결과를 대조합니다.
 
-## 빌드 및 제출 순서
+## 통합판을 제출하기 전에
+
+1. `integrated.yml`에서 PR의 모의 설정으로 양쪽 플랫폼을 빌드합니다. 모의 설정은 심사에 사용할 수 없습니다.
+2. 운영 환경에서 두 앱 출처의 일지와 COROS 요청, 비밀번호 로그인, 이메일 인증 및 재설정 후 복귀를 확인합니다. 계정 확인과 운동 보관 동의는 따로 진행합니다.
+3. 승인 후 main에서 사용하지 않은 빌드 번호로 실행합니다. Android의 서명 전 AAB는 체크섬과 패키지를 확인한 뒤 등록된 업로드 키로 서명하고 검증합니다. iOS는 TestFlight 업로드를 선택했을 때만 배포용으로 서명합니다.
+4. 실제 기기에서 Apple 건강은 달리기를, Health Connect는 운동 세션을 읽습니다. 사용자가 요청할 때만 권한을 요청하고 거부나 철회 후에도 일지를 쓸 수 있어야 합니다. 건강 화면은 최근 30일 중 최대 100건을 보여 주고 서버로 보내지 않습니다.
+5. 실제 설치본에서 새 로그인, 가민 외부 동의 후 앱 복귀, 운동 하나 수신과 일지 재조회, 중복 방지, 코로스 수동 조회, 연결 해제, 계정 삭제 요청을 확인합니다. 심사 전 스토어의 건강 기능 신고와 자료 수집 항목을 최종 확인합니다.
+
+### Google Play 앱 액세스 안내 초안
+
+Go to More, open Account and sign in with the review credentials supplied privately. Open the watch connections screen. Garmin requires storage consent and authorization in the external browser. COROS shows recent workouts on request. For local exercise history, choose Health Connect and tap the button to read workouts. Access is optional. This view does not upload device workouts to the journal.
+
+## 별도 가민 전용 빌드의 기존 제출 절차
+
+아래는 기기 건강 화면을 포함하지 않는 별도 빌드 경로입니다. 통합판에는 위 절차를 사용합니다.
 
 1. 웹 운영본과 `release-config.json`의 `onlineOAuthSourceSha`를 대조합니다. README에 적힌 공개 클라이언트 설정과 승인 상태를 GitHub에 반영합니다. 서버 키는 앱에 넣지 않습니다.
 2. 전용 환경 `android-internal`과 `ios-testflight`에 main 브랜치 제한과 승인자를 설정합니다. 각 스토어에서 4와 이미 쓴 번호보다 큰 빌드 번호를 선택합니다.
