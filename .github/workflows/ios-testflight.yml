@@ -111,7 +111,7 @@ jobs:
   health-testflight:
     if: inputs.health_cloud_signing && !inputs.online_oauth && github.repository == 'hojune0330/TRAINORACLE-MOBILE'
     needs: web
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
