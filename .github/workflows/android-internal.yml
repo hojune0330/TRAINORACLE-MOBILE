@@ -1,0 +1,168 @@
+name: Android internal testing (encrypted signed AAB, no Play upload)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Unused Play version code above 4 and all previous uploads
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-internal
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hojune0330/TRAINORACLE-MOBILE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: publisher
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      version: ${{ steps.source.outputs.build }}
+      digest: ${{ steps.bundle.outputs.digest }}
+      artifact: ${{ steps.bundle.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: publisher
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+      - name: Check online configuration and resolve the pinned source
+        id: source
+        env: &online
+          STORE_BUILD_NUMBER: ${{ inputs.version_code }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_ACCOUNT_PUBLIC_ENABLED: ${{ vars.VITE_ACCOUNT_PUBLIC_ENABLED }}
+          VITE_KILL_ACCOUNT: ${{ vars.VITE_KILL_ACCOUNT }}
+          VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED: ${{ vars.VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED }}
+          VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION: ${{ vars.VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION }}
+          VITE_PASSWORD_AUTH_ENABLED: ${{ vars.VITE_PASSWORD_AUTH_ENABLED }}
+          VITE_PASSWORD_AUTH_OPERATIONS_APPROVED: ${{ vars.VITE_PASSWORD_AUTH_OPERATIONS_APPROVED }}
+          VITE_KILL_PASSWORD_AUTH: ${{ vars.VITE_KILL_PASSWORD_AUTH }}
+          VITE_FEATURE_ACCOUNT_JOURNAL: ${{ vars.VITE_FEATURE_ACCOUNT_JOURNAL }}
+          VITE_KILL_ACCOUNT_JOURNAL: ${{ vars.VITE_KILL_ACCOUNT_JOURNAL }}
+          VITE_FEATURE_GARMIN_INTEGRATION: ${{ vars.VITE_FEATURE_GARMIN_INTEGRATION }}
+          VITE_KILL_GARMIN_INTEGRATION: ${{ vars.VITE_KILL_GARMIN_INTEGRATION }}
+        run: node scripts/store-config.mjs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: hojune0330/TRAINORACLE
+          ref: ${{ steps.source.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/generate-assets.mjs
+      - run: npm test
+      - name: Bundle the online app without Health Connect
+        env: *online
+        run: |
+          node scripts/prepare-release.mjs --source ../upstream --online-oauth
+          node scripts/generate-native.mjs --platform android --online-oauth --store-build "$STORE_BUILD_NUMBER"
+      - name: Build and check the release variant
+        id: bundle
+        env:
+          VERSION_CODE: ${{ steps.source.outputs.build }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          fi
+          chmod +x android/gradlew
+          (cd android && ./gradlew --no-daemon --console=plain :app:assembleRelease :app:bundleRelease)
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$aapt" dump badging "$apk" > badging.txt
+          grep -Fq "package: name='io.trainoracle.app' versionCode='$VERSION_CODE' versionName='1.0.0'" badging.txt
+          grep -Fq "targetSdkVersion:'36'" badging.txt
+          grep -Fq "sdkVersion:'26'" badging.txt
+          if grep -Ei 'application-debuggable|android.permission.health' badging.txt; then exit 1; fi
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          grep -Fq '"io.trainoracle.app"' manifest.txt
+          grep -Fq '"oauth"' manifest.txt
+          grep -Fq '"/return"' manifest.txt
+          cp android/app/build/outputs/bundle/release/app-release.aab unsigned.aab
+          unzip -p unsigned.aab base/assets/public/trainoracle-mobile-receipt.json | cmp - www/trainoracle-mobile-receipt.json
+          unzip -p unsigned.aab base/assets/public/native/bootstrap.js | cmp - www/native/bootstrap.js
+          echo "digest=$(sha256sum unsigned.aab | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "artifact=unsigned-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.bundle.outputs.artifact }}
+          path: publisher/unsigned.aab
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: build
+    environment: android-internal
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # No source checkout, npm packages or Gradle execution in this job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+      - name: Check unsigned bundle digest
+        env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
+        run: |
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  unsigned.aab\n' "$EXPECTED" | sha256sum -c -
+      - name: Sign with the registered upload identity and encrypt the result
+        shell: bash
+        env:
+          STORE_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_UPLOAD_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_ALIAS }}
+          CERT_SHA256: ${{ vars.ANDROID_UPLOAD_CERT_SHA256 }}
+          BUNDLE_PASS: ${{ secrets.ANDROID_ARTIFACT_PASSPHRASE }}
+          WEB_SHA: ${{ needs.build.outputs.sha }}
+          VERSION_CODE: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$STORE_B64" && -n "$STORE_PASS" && -n "$KEY_PASS" && -n "$KEY_ALIAS" && "$KEY_ALIAS" != -* ]]
+          [[ "$CERT_SHA256" =~ ^[a-f0-9]{64}$ && ${#BUNDLE_PASS} -ge 32 ]]
+          [[ "$BUNDLE_PASS" != "$STORE_PASS" && "$BUNDLE_PASS" != "$KEY_PASS" && "$BUNDLE_PASS" != *$'\n'* && "$BUNDLE_PASS" != *$'\r'* ]]
+          work=$(mktemp -d "$RUNNER_TEMP/play.XXXXXXXX")
+          trap 'rm -f "$work/upload" "$work/signed.aab" "$work/cert.der"' EXIT
+          printf '%s' "$STORE_B64" | base64 --decode > "$work/upload"
+          unset STORE_B64
+          java="$JAVA_HOME_21_X64/bin"
+          "$java/keytool" -exportcert -keystore "$work/upload" -storepass:env STORE_PASS -alias "$KEY_ALIAS" -file "$work/cert.der" 2>/dev/null
+          test "$(sha256sum "$work/cert.der" | cut -d' ' -f1)" = "$CERT_SHA256"
+          openssl x509 -inform DER -in "$work/cert.der" -noout -checkend 86400
+          "$java/jarsigner" -keystore "$work/upload" -storepass:env STORE_PASS -keypass:env KEY_PASS \
+            -sigfile UPLOAD -signedjar "$work/signed.aab" unsigned.aab "$KEY_ALIAS" >/dev/null
+          "$java/jarsigner" -verify -strict -keystore "$work/upload" -storepass:env STORE_PASS "$work/signed.aab" "$KEY_ALIAS" >/dev/null
+          unset STORE_PASS KEY_PASS KEY_ALIAS
+          mkdir delivery
+          printf '%s' "$BUNDLE_PASS" | env -u BUNDLE_PASS gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 --output delivery/TrainOracle.aab.gpg "$work/signed.aab"
+          printf '%s' "$BUNDLE_PASS" | env -u BUNDLE_PASS gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --decrypt delivery/TrainOracle.aab.gpg | cmp - "$work/signed.aab"
+          printf '%s  TrainOracle.aab\n' "$(sha256sum "$work/signed.aab" | cut -d' ' -f1)" > delivery/SHA256SUMS
+          printf 'web=%s\nmobile=%s\nversionCode=%s\n' "$WEB_SHA" "$GITHUB_SHA" "$VERSION_CODE" > delivery/build.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: TrainOracle-Play-internal-${{ needs.build.outputs.version }}-${{ github.run_id }}
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

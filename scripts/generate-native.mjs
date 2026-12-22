@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { verifyOutput, SOURCE_SHA, WRAPPER_ROOT, RECEIPT_FILE, accountOffEnvironment } from './prepare-web.mjs';
 import { ONLINE_OAUTH } from './online-oauth-config.mjs';
+import { storeBuildNumber } from './store-config.mjs';
 
 export const VERSIONS = Object.freeze({ '@capacitor/core': '8.5.3', '@capacitor/cli': '8.5.3', '@capacitor/android': '8.5.3', '@capacitor/ios': '8.5.3', '@capacitor/app': '8.1.2', xcode: '3.0.1' });
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -78,6 +79,23 @@ export function registerIosOAuthReturn(info) {
     CFBundleURLName: 'io.trainoracle.app.oauth',
     CFBundleURLSchemes: ['io.trainoracle.app'],
   }];
+}
+export function onlinePrivacyManifest(base) {
+  if (base.NSPrivacyTracking !== false || base.NSPrivacyCollectedDataTypes?.length !== 0) {
+    throw Error('Review existing declarations before combining online privacy disclosures');
+  }
+  // Account registration (including date of birth), optional journal storage
+  // and Garmin activity details. No device HealthKit entitlement is involved.
+  const types = ['EmailAddress', 'UserID', 'OtherDataTypes', 'Fitness', 'Health', 'PreciseLocation', 'OtherUserContent'];
+  return {
+    ...base,
+    NSPrivacyCollectedDataTypes: types.map(type => ({
+      NSPrivacyCollectedDataType: 'NSPrivacyCollectedDataType' + type,
+      NSPrivacyCollectedDataTypeLinked: true,
+      NSPrivacyCollectedDataTypeTracking: false,
+      NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAppFunctionality'],
+    })),
+  };
 }
 export function transformManifest(text) {
   const permissions = [...text.matchAll(/<uses-permission\b[^>]*android:name="([^"]+)"/g)].map(m => m[1]);
@@ -183,7 +201,7 @@ export function runCommand(command, args, options) {
   return { status: result.status };
 }
 
-export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT, onlineOAuth = false }, { runCommand: run = runCommand } = {}) {
+export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT, onlineOAuth = false, storeBuild }, { runCommand: run = runCommand } = {}) {
   if (!['android', 'ios'].includes(platform)) throw new Error('--platform must be android or ios');
   const root = resolve(wrapperRoot);
   await safeAncestors(root);
@@ -197,6 +215,10 @@ export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT, onl
   const unchanged = async () => { for (const name of watched) if (hash(await readFile(join(root, name))) !== initial[name]) throw new Error('Source configuration changed: ' + name); };
   const release = await json(join(root, 'release-config.json')), cap = await json(join(root, 'capacitor.config.json')), pkg = await json(join(root, 'package.json')), lock = await json(join(root, 'package-lock.json'));
   validateConfiguration(release, cap);
+  if (storeBuild !== undefined) {
+    if (!onlineOAuth) throw Error('Store build override requires online OAuth');
+    release.versionCode = storeBuildNumber(storeBuild, release.versionCode);
+  }
   if (Object.keys(pkg.scripts || {}).some(k => /^capacitor:/.test(k))) throw new Error('Unreviewed Capacitor hooks rejected');
   for (const [name, version] of Object.entries(VERSIONS)) {
     if ((pkg.dependencies?.[name] ?? pkg.devDependencies?.[name]) !== version || lock.packages?.['node_modules/' + name]?.version !== version || (await json(join(root, 'node_modules', name, 'package.json'))).version !== version) throw new Error('Dependency version drift: ' + name);
@@ -280,7 +302,13 @@ export async function generateNative({ platform, wrapperRoot = WRAPPER_ROOT, onl
       await editNative('App/App/AppDelegate.swift', text => transformAppDelegate(text, true));
     }
     for (const asset of ['AppIcon.appiconset', 'Splash.imageset']) await copy(join(root, 'resources/ios', asset), 'App/App/Assets.xcassets/' + asset);
-    await copy(join(root, 'resources/ios/PrivacyInfo.xcprivacy'), 'App/App/PrivacyInfo.xcprivacy');
+    const privacyFile = join(root, 'resources/ios/PrivacyInfo.xcprivacy');
+    if (onlineOAuth) {
+      const base = plist.parse(await readFile(privacyFile, 'utf8'));
+      await writeNative('App/App/PrivacyInfo.xcprivacy', plist.build(onlinePrivacyManifest(base)));
+    } else {
+      await copy(privacyFile, 'App/App/PrivacyInfo.xcprivacy');
+    }
     await editNative('App/App/Base.lproj/Main.storyboard', transformStoryboard);
     const appDelegate = await readFile(join(native, 'App/App/AppDelegate.swift'), 'utf8');
     if (!appDelegate.includes('config.delegateClass = SceneDelegate.self')) throw new Error('Unexpected configured SceneDelegate');
@@ -319,8 +347,14 @@ async function allFiles(root, prefix = '') {
   return result;
 }
 export function parseArgs(args) {
-  if ((args.length !== 2 && !(args.length === 3 && args[2] === '--online-oauth')) || args[0] !== '--platform' || !['android', 'ios'].includes(args[1])) throw new Error('Usage: node scripts/generate-native.mjs --platform android|ios [--online-oauth]');
-  return { platform: args[1], ...(args.length === 3 ? { onlineOAuth: true } : {}) };
+  const onlineOAuth = args[2] === '--online-oauth';
+  const store = onlineOAuth && args.length === 5 && args[3] === '--store-build';
+  if (args[0] !== '--platform' || !['android', 'ios'].includes(args[1]) ||
+      !(args.length === 2 || (onlineOAuth && args.length === 3) || store)) {
+    throw new Error('Usage: node scripts/generate-native.mjs --platform android|ios [--online-oauth [--store-build number]]');
+  }
+  if (store) storeBuildNumber(args[4]);
+  return { platform: args[1], ...(onlineOAuth ? { onlineOAuth: true } : {}), ...(store ? { storeBuild: args[4] } : {}) };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { await generateNative(parseArgs(process.argv.slice(2))); }

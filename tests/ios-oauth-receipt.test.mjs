@@ -14,6 +14,9 @@ test('iOS simulator opens the static URI, scopes confirmation to TrainOracle, an
   assert.match(harness, /Open in “TrainOracle Test”\?/);
   assert.match(harness, /alert\.buttons.*"Open"/);
   assert.match(harness, /alert\.buttons.*"Cancel"/);
+  assert.match(harness, /open\.firstMatch\.tap\(\)[\s\S]*trainOracle\.wait\(for: \.runningForeground, timeout: 90\)/);
+  assert.match(harness, /TrainOracle-OAuth-foreground-state[\s\S]*break[\s\S]*XCTFail\(/);
+  assert.match(runner, /local timeout=\$\{3:-90\}/);
   assert.match(runner, /NativeJSONSaveUITests\/NativeOAuthReturnUITests\/testApproveTrainOracleSystemOpenPrompt/);
   assert.match(runner, /openurl "\$device" "\$wake"\s+confirm_system_open_if_needed cold\s+wait_for_receipt cold/);
   assert.match(runner, /openurl "\$device" "\$wake"\s+confirm_system_open_if_needed warm "\$cold_pid"\s+wait_for_receipt warm "\$cold_pid"/);
