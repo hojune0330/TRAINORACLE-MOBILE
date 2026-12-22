@@ -38,6 +38,7 @@ test('native sample readers stay outside the WebView',async()=>{
   for (const ext of ['swift','kt']) {
     const src=await readFile(new URL('../native-templates/integrated/WorkoutViewer.'+ext,import.meta.url),'utf8')
     assert.match(src,/call\.resolve\(\)/)
+    if (ext==='swift') assert.match(src,/pluginMethods: \[CAPPluginMethod\] = /)
     assert.doesNotMatch(src,/call\.resolve\([^)]+\)|URLSession|fetch\(|notifyListeners|evaluateJavaScript|insertRecords|requestWrite|sendBroadcast/)
   }
 })
@@ -66,4 +67,15 @@ test('only a real tap on the visible local app opens the native sheet',async()=>
   document.visibilityState='visible'
   await button.click({isTrusted:true})
   assert.equal(launches,1)
+})
+
+test('store upload waits for both release compilers and refuses PR credentials',async()=>{
+  const text=await readFile(new URL('../.github/workflows/integrated.yml',import.meta.url),'utf8')
+  const parts=text.split('\n  internal:\n')
+  assert.equal(parts.length,2)
+  assert.doesNotMatch(parts[0],/secrets\.|scripts\/health-testflight/)
+  assert.match(parts[1],/needs: \[web, android, ios\]/)
+  assert.match(parts[1],/workflow_dispatch.*hojune0330\/TRAINORACLE-MOBILE.*refs\/heads\/main.*inputs.testflight/)
+  assert.doesNotMatch(parts[1],/candidate_fixture_only|assign_health_4/)
+  assert.match(parts[1],/INTEGRATED_BUILD:/)
 })
