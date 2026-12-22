@@ -19,7 +19,8 @@ const www=join(root,'www');
 await mkdir(www,{recursive:true});
 const receipt=await prepareWeb({sourceRoot:resolve(buildOptions.source),outputDir:www,sourceSha,nativeHealthJournal:buildOptions.offlineHealthPreview,accountMode});
 await mkdir(join(www,'native'),{recursive:true});
-await build({entryPoints:[join(root,'web-adapter/bootstrap.js')],outfile:join(www,'native/bootstrap.js'),bundle:true,format:'iife',platform:'browser',target:['safari16','chrome120'],minify:true,sourcemap:false,legalComments:'eof',define:{__TRAINORACLE_ONLINE_OAUTH__:JSON.stringify(onlineOAuth)}});
+const viewer = onlineOAuth && process.env.TRAINORACLE_DEVICE_VIEWER === 'local-read-only';
+await build({entryPoints:[join(root,'web-adapter/bootstrap.js')],outfile:join(www,'native/bootstrap.js'),bundle:true,format:'iife',platform:'browser',target:['safari16','chrome120'],minify:true,sourcemap:false,legalComments:'eof',define:{__TRAINORACLE_ONLINE_OAUTH__:JSON.stringify(onlineOAuth),__TRAINORACLE_WORKOUT_VIEWER__:JSON.stringify(viewer)}});
 if (!onlineOAuth) {
  const healthPreviewConfig = createOfflineHealthBuildConfig({enabled:buildOptions.offlineHealthPreview,accountMode:config.accountMode,sourceSha:SOURCE_SHA});
  await writeFile(join(www,'native/health-preview-config.json'),JSON.stringify(healthPreviewConfig));

@@ -1,0 +1,221 @@
+name: Integrated mobile release
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/integrated.yml'
+      - 'native-templates/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'web-adapter/**'
+      - 'release-config.json'
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Unused build number above 4
+        type: string
+        required: true
+        default: '5'
+      testflight:
+        description: Upload verified archive to App Store Connect for internal testing
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  STORE_BUILD_NUMBER: ${{ github.event_name == 'pull_request' && '5' || inputs.build_number }}
+  TRAINORACLE_DEVICE_VIEWER: local-read-only
+jobs:
+  web:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: publisher
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - id: source
+        run: |
+          sha=$(node -p "require('./release-config.json').onlineOAuthSourceSha")
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: hojune0330/TRAINORACLE
+          ref: ${{ steps.source.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/generate-assets.mjs
+      - run: node --test tests/store-release.test.mjs scripts/android-oauth-smoke.test.mjs tests/integrated.test.mjs
+      - name: Unsigned test profile
+        if: github.event_name == 'pull_request'
+        env:
+          VITE_SUPABASE_URL: 'https://zzzzzzzzzzzzzzzzzzzz.supabase.co'
+          VITE_SUPABASE_ANON_KEY: 'sb_publishable_trainoracle_candidate_fixture_only'
+          VITE_ACCOUNT_PUBLIC_ENABLED: 'true'
+          VITE_KILL_ACCOUNT: 'false'
+          VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED: 'true'
+          VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION: '0058_storage_withdrawal_erasure'
+          VITE_PASSWORD_AUTH_ENABLED: 'true'
+          VITE_PASSWORD_AUTH_OPERATIONS_APPROVED: 'true'
+          VITE_KILL_PASSWORD_AUTH: 'false'
+          VITE_FEATURE_ACCOUNT_JOURNAL: 'true'
+          VITE_KILL_ACCOUNT_JOURNAL: 'false'
+          VITE_FEATURE_GARMIN_INTEGRATION: 'true'
+          VITE_KILL_GARMIN_INTEGRATION: 'false'
+          VITE_FEATURE_COROS_MCP: 'true'
+          VITE_KILL_COROS_MCP: 'false'
+        run: node scripts/prepare-release.mjs --source ../upstream --online-oauth
+      - name: Explicitly configured release profile
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_ACCOUNT_PUBLIC_ENABLED: ${{ vars.VITE_ACCOUNT_PUBLIC_ENABLED }}
+          VITE_KILL_ACCOUNT: ${{ vars.VITE_KILL_ACCOUNT }}
+          VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED: ${{ vars.VITE_ACCOUNT_STORAGE_PRIVACY_RELEASE_APPROVED }}
+          VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION: ${{ vars.VITE_ACCOUNT_STORAGE_PRIVACY_MIGRATION }}
+          VITE_PASSWORD_AUTH_ENABLED: ${{ vars.VITE_PASSWORD_AUTH_ENABLED }}
+          VITE_PASSWORD_AUTH_OPERATIONS_APPROVED: ${{ vars.VITE_PASSWORD_AUTH_OPERATIONS_APPROVED }}
+          VITE_KILL_PASSWORD_AUTH: ${{ vars.VITE_KILL_PASSWORD_AUTH }}
+          VITE_FEATURE_ACCOUNT_JOURNAL: ${{ vars.VITE_FEATURE_ACCOUNT_JOURNAL }}
+          VITE_KILL_ACCOUNT_JOURNAL: ${{ vars.VITE_KILL_ACCOUNT_JOURNAL }}
+          VITE_FEATURE_GARMIN_INTEGRATION: ${{ vars.VITE_FEATURE_GARMIN_INTEGRATION }}
+          VITE_KILL_GARMIN_INTEGRATION: ${{ vars.VITE_KILL_GARMIN_INTEGRATION }}
+          VITE_FEATURE_COROS_MCP: ${{ vars.VITE_FEATURE_COROS_MCP }}
+          VITE_KILL_COROS_MCP: ${{ vars.VITE_KILL_COROS_MCP }}
+        run: |
+          node scripts/store-config.mjs
+          node scripts/prepare-release.mjs --source ../upstream --online-oauth
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: integrated-web
+          path: publisher/www/
+          if-no-files-found: error
+          retention-days: 1
+  android:
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: publisher
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: integrated-web
+          path: publisher/www
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/generate-assets.mjs
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: node scripts/generate-integrated.mjs android "$STORE_BUILD_NUMBER"
+      - run: |
+          chmod +x android/gradlew
+          (cd android && ./gradlew --no-daemon --console=plain :app:assembleRelease :app:bundleRelease)
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          bundle=android/app/build/outputs/bundle/release/app-release.aab
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$aapt" dump badging "$apk" > output/badging
+          grep -F "package: name='io.trainoracle.app' versionCode='$STORE_BUILD_NUMBER' versionName='1.0.0'" output/badging
+          grep -F "targetSdkVersion:'36'" output/badging
+          "$aapt" dump permissions "$apk" > output/permissions
+          test "$(grep -oE 'android.permission.health.[A-Z_]+' output/permissions | sort -u)" = android.permission.health.READ_EXERCISE
+          unzip -p "$bundle" base/assets/public/native/bootstrap.js | cmp - www/native/bootstrap.js
+          cp "$bundle" output/
+          (cd output && sha256sum app-release.aab integrated-android.json > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: integrated-android-unsigned
+          path: |
+            publisher/output/app-release.aab
+            publisher/output/integrated-android.json
+            publisher/output/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 5
+  ios:
+    needs: web
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: publisher
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: integrated-web
+          path: publisher/www
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/generate-assets.mjs
+      - run: node scripts/generate-integrated.mjs ios "$STORE_BUILD_NUMBER"
+      - run: |
+          plutil -lint ios/App/App/Info.plist ios/App/App/TrainOracleHealth.entitlements
+          xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+  internal:
+    needs: [web, android, ios]
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hojune0330/TRAINORACLE-MOBILE' && github.ref == 'refs/heads/main' && inputs.testflight
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    concurrency:
+      group: ios-testflight-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: publisher
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: integrated-web
+          path: publisher/www
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/generate-assets.mjs
+      - run: node scripts/generate-integrated.mjs ios "$STORE_BUILD_NUMBER"
+      - name: Internal upload only on main
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.testflight
+        env:
+          BUNDLE_ID: io.trainoracle.app
+          TEAM_ID: UYF9SW46K7
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          INTEGRATED_BUILD: ${{ inputs.build_number }}
+        run: bash scripts/health-testflight.sh

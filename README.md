@@ -1,11 +1,23 @@
-# TrainOracle 모바일 후보 빌드
+# TrainOracle 모바일 빌드
+
+첫 스토어 심사 대상은 Garmin 온라인 빌드입니다. [심사 문구와 빌드 순서](STORE_REVIEW.ko.md)에서 계정 준비, 서명 환경, 실기기 검수와 제출 절차를 확인하세요.
+
+| 워크플로 | 결과 |
+| --- | --- |
+| `mobile-candidate.yml` | 시험용 APK, 미서명 AAB, iOS 시뮬레이터 앱. 온라인 시험에는 가상 설정 사용 |
+| `android-internal.yml` | 보호된 환경에서 서명 후 암호화한 AAB. Play에 직접 업로드해야 함 |
+| `ios-testflight.yml` | 서명 후 TestFlight 업로드. 온라인은 `online_oauth` 선택 필수 |
+
+웹 코드는 `release-config.json`에서 온라인은 `onlineOAuthSourceSha`, 오프라인은 `sourceSha`에 고정합니다. 온라인 심사본은 계정 로그인, 선택한 일지 보관, Garmin 연동을 사용합니다. HealthKit과 Health Connect는 별도 후보에서만 사용합니다.
+
+## 오프라인 후보와 이전 시험 기록
 
 원본 `hojune0330/TRAINORACLE`을 수정하지 않고 고정 소스를 앱 안에 번들링하는 독립 Capacitor 패키징 저장소입니다. 원격 웹사이트만 여는 앱이 아닙니다.
 
 - 원본 고정 커밋: `c6f82f9d97b3b634b34ab01efdde9f2081ca2839` (`release-config.json`이 빌드 기준)
 - 출시 식별자: `io.trainoracle.app`, `TrainOracle`
 - 테스트 식별자: `io.trainoracle.app.debug`, `TrainOracle Test`
-- 후보 버전: 1.0.0 (2)
+- 오프라인 기준 버전은 1.0.0 (4)입니다.
 - Android: min 26, compile/target 36. iOS: 최소 16.0, 빌드 Xcode/iOS SDK 26 이상.
 - 계정·OAuth·동기화·공유·백엔드·원격 게임·Garmin 자동 연동 OFF. 센서/HealthKit/Health Connect 권한 없음.
 - 원격 `server.url`·라이브 업데이트·서명·스토어 업로드 없음.
@@ -88,8 +100,12 @@ Use the approved deployment values for the following variables.
 
 For TestFlight, set the repository variables, dispatch `ios-testflight.yml`
 with `online_oauth` and an unused `online_build_number` greater than 4. The
-existing App Store Connect credentials and signing workflow apply. Local online
+App Store Connect API credentials and a matching distribution identity are
+required. The default online path reuses the protected P12 and profile. Local online
 preparation runs on Linux with Node 24.19.0 and the exact source checkout.
+Offline HealthKit signing is a separate opt-in. It requires both disabling
+`online_oauth` and explicitly approving certificate creation via
+`issue_online_certificate`. Neither mode issues a certificate by default.
 Use the generated web output to generate the native project on the relevant
 platform.
 

@@ -5,6 +5,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 const phase = process.argv[2]
+const target = process.env.TARGET_BUILD ?? '4'
+assert.ok(/^[1-9][0-9]{0,8}$/.test(target) && Number(target)>=4)
 assert.ok(['before','after','access'].includes(phase))
 const { ASC_KEY_ID, ASC_ISSUER_ID, BUNDLE_ID, KEY_FILE } = process.env
 assert.equal(BUNDLE_ID, 'io.trainoracle.app')
@@ -32,6 +34,33 @@ async function list(path, query) {
 const { data: apps } = await list('apps',{'filter[bundleId]':BUNDLE_ID,limit:'2'})
 if (apps.length!==1 || apps[0].attributes.bundleId!==BUNDLE_ID) throw Error('Expected one TrainOracle app')
 if (phase==='access') {
+  if (process.env.ASSIGN_HEALTH_4 !== 'true') {
+    // Readiness checks never print reviewer credentials, user details or screenshots.
+    const path='apps/'+apps[0].id+'/'
+    const versions=await list(path+'appStoreVersions',{'filter[platform]':'IOS',limit:'20'})
+    for(const version of versions.data.filter(v=>v.attributes.versionString==='1.0.0')) {
+      const base='appStoreVersions/'+version.id+'/'
+      const languages=await list(base+'appStoreVersionLocalizations',{limit:'50'})
+      console.log('Store version status',version.attributes.appStoreState,version.attributes.releaseType)
+      for (const {id,attributes:a} of languages.data) {
+        const page=await list('appStoreVersionLocalizations/'+id+'/appScreenshotSets',{include:'appScreenshots',limit:'50'})
+        console.log('Store listing',JSON.stringify({locale:a.locale,description:!!a.description,keywords:!!a.keywords,
+          support:!!a.supportUrl,sets:page.data.length,readyScreens:(page.included??[]).filter(s=>
+            s.type==='appScreenshots' && s.attributes.assetDeliveryState?.state==='COMPLETE').length}))
+      }
+      for(const field of ['build','appStoreReviewDetail']) {
+        try {
+          const item=(await list(base+field,{})).data?.attributes
+          console.log('Store '+field,JSON.stringify(field==='build' ? {selected:item?.version??null} : {
+            contact:!!(item?.contactEmail && item.contactPhone && item.contactFirstName && item.contactLastName),
+            demoRequired:item?.demoAccountRequired, demoPresent:!!(item?.demoAccountName && item.demoAccountPassword)}))
+        }catch { console.log('Store '+field+' unavailable') }
+      }
+    }
+    const info=await list(path+'appInfos',{include:'appInfoLocalizations',limit:'20'})
+    console.log('App listing',JSON.stringify({category:info.data.some(i=>i.relationships?.primaryCategory?.data),
+      privacyLink:(info.included??[]).some(i=>i.type==='appInfoLocalizations' && !!i.attributes.privacyPolicyUrl)}))
+  }
   // Do not request names, email addresses or tester profiles.
   const groupPage = await list('apps/'+apps[0].id+'/betaGroups',{limit:'100'})
   if (groupPage.links?.next) throw Error('Incomplete group inventory')
@@ -44,7 +73,7 @@ if (phase==='access') {
     groups.push({prefix,hasTesters:testers.data.length>0, all:group.attributes.hasAccessToAllBuilds, ids:builds.data.map(b=>b.id)})
   }
   const versions = new Map()
-  for (const number of ['3','4']) {
+  for (const number of [...new Set(['3','4','5',target])]) {
     const {data,included=[]}=await list('builds',{'filter[app]':apps[0].id,'filter[version]':number,include:'preReleaseVersion,buildBetaDetail',limit:'100'})
     const build=data.find(b=>included.some(v=>v.type==='preReleaseVersions'&&v.id===b.relationships.preReleaseVersion.data?.id&&v.attributes.platform==='IOS'&&v.attributes.version==='1.0.0'))
     if (!build) { console.log('Build absent',number);continue }
@@ -93,11 +122,11 @@ if(phase==='before') {
   console.log('Unexpired distribution certificates:',certs.data.filter(c=>Date.parse(c.attributes.expirationDate)>Date.now()).length)
 }
 for (let i=0;i<30;i++) {
-  const {data,included=[]}=await list('builds',{'filter[app]':apps[0].id,'filter[version]':'4',include:'preReleaseVersion,buildBetaDetail',limit:'100'})
+  const {data,included=[]}=await list('builds',{'filter[app]':apps[0].id,'filter[version]':target,include:'preReleaseVersion,buildBetaDetail',limit:'100'})
   const match=data.find(b=>included.some(v=>v.type==='preReleaseVersions'&&v.id===b.relationships.preReleaseVersion.data?.id&&v.attributes.platform==='IOS'&&v.attributes.version==='1.0.0'))
   if (match) {
     const detail=included.find(d=>d.type==='buildBetaDetails'&&d.id===match.relationships.buildBetaDetail?.data?.id)
-    console.log('TrainOracle iOS 1.0.0 (4)',match.attributes.processingState, detail?.attributes.internalBuildState ?? 'beta status unavailable')
+    console.log('TrainOracle iOS 1.0.0 ('+target+')',match.attributes.processingState, detail?.attributes.internalBuildState ?? 'beta status unavailable')
     if(phase==='before') throw Error('Build number already present. Upload stopped.')
     if(match.attributes.processingState==='VALID') process.exit(0)
     if(match.attributes.processingState!=='PROCESSING') throw Error('Upload is not valid')
