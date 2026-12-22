@@ -51,7 +51,7 @@ if requested != {'com.apple.developer.healthkit': True}:
 PY
 codesign --force --sign - --generate-entitlement-der --entitlements "$plan" "$app"
 codesign --verify --strict "$app"
-codesign -d --entitlements - "$app" > "$work/entitlements.plist"
+codesign -d --entitlements - --xml "$app" | plutil -convert xml1 -o "$work/entitlements.plist" -
 plutil -lint "$work/entitlements.plist" "$app/Info.plist"
 test -s "$work/entitlements.plist"
 python3 - "$app/Info.plist" "$work/entitlements.plist" <<'PY'
