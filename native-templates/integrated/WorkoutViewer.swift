@@ -8,7 +8,7 @@ import Capacitor
 public final class WorkoutViewerPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "WorkoutViewerPlugin"
     public let jsName = "WorkoutViewer"
-    public let pluginMethods = [CAPPluginMethod(name: "present", returnType: CAPPluginReturnPromise)]
+    public let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "present", returnType: CAPPluginReturnPromise)]
 
     @objc func present(_ call: CAPPluginCall) {
         DispatchQueue.main.async { [weak self] in

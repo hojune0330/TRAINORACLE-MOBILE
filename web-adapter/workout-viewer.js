@@ -2,11 +2,18 @@
 export function installWorkoutViewer(env, platform, viewer) {
   if (!['ios', 'android'].includes(platform) || env !== env.top) return
   const ios = platform === 'ios'
-  if (env.location.hostname !== 'localhost' || env.location.protocol !== (ios ? 'capacitor:' : 'https:')) return
+  if (env.location.hostname !== 'localhost' || env.location.port || env.location.protocol !== (ios ? 'capacitor:' : 'https:')) return
   const doc = env.document
   const place = () => {
     for (const section of doc.querySelectorAll('.device-connections')) {
-      const panel = section.querySelector('.coros-panel')
+      for (const row of section.querySelectorAll('.device-connections__providers li')) {
+        const status = row.querySelector('span')
+        const text = '이 기기에서만 조회 가능'
+        if (status && status.textContent !== text && row.querySelector('strong')?.textContent.includes(ios ? 'Apple' : 'Health Connect')) {
+          status.textContent = text
+        }
+      }
+      const panel = section.querySelector('.coros-panel') ?? section.querySelector('.device-connections__providers')?.closest('details')
       if (!panel || section.querySelector('[data-workout-viewer]')) continue
       const region = doc.createElement('section')
       region.dataset.workoutViewer = platform
@@ -15,7 +22,8 @@ export function installWorkoutViewer(env, platform, viewer) {
       title.textContent = ios ? 'Apple 건강' : '삼성 헬스와 Health Connect'
       const button = doc.createElement('button')
       button.type = 'button'
-      button.className = 'record-action record-action--secondary'
+      button.className = 'record-ui record-action'
+      button.dataset.priority = 'secondary'
       button.textContent = ios ? '이 기기의 달리기 보기' : '이 기기의 운동 보기'
       const hint = doc.createElement('p')
       hint.setAttribute('role', 'status')
@@ -29,16 +37,19 @@ export function installWorkoutViewer(env, platform, viewer) {
       })
       region.append(title, hint, button)
       panel.before(region)
-      for (const row of section.querySelectorAll('.device-connections__providers li')) {
-        if (row.querySelector('strong')?.textContent.includes(ios ? 'Apple' : 'Health Connect')) row.hidden = true
-      }
     }
   }
   const start = () => {
     place()
     const observer = new env.MutationObserver(place)
     observer.observe(doc.body, {childList:true, subtree:true})
-    env.addEventListener('pagehide', () => observer.disconnect(), {once:true})
+    env.addEventListener('pagehide', () => observer.disconnect())
+    env.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        place()
+        observer.observe(doc.body, {childList:true, subtree:true})
+      }
+    })
   }
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', start, {once:true})
   else start()
