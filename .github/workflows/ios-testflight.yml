@@ -3,12 +3,19 @@ name: iOS TestFlight (signed archive and App Store Connect upload)
 # Manual, separate from mobile-candidate.yml (which stays unsigned/simulator-only).
 # Requires repository secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64.
 # The web bundle is built on Linux (the wrapper refuses non-Linux Node 24.19.0);
-# the macOS job creates an App Store distribution certificate and provisioning
-# profile through the App Store Connect API, signs manually and uploads to TestFlight.
+# HealthKit uses automatic Xcode signing. The online job retains manual signing.
 
 on:
   workflow_dispatch:
     inputs:
+      check_health_access:
+        description: Check TestFlight access for builds 3 and 4
+        type: boolean
+        default: false
+      assign_health_4:
+        description: With access check only, offer build 4 to the existing internal build 3 group
+        type: boolean
+        default: false
       online_oauth:
         description: Build the separately pinned online OAuth candidate
         type: boolean
@@ -16,6 +23,10 @@ on:
       online_build_number:
         description: Unused App Store Connect build number for the online OAuth candidate
         type: string
+      health_cloud_signing:
+        description: Sign the pinned offline HealthKit build using Xcode and upload only to TestFlight
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +36,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  health-access:
+    if: inputs.check_health_access && !inputs.online_oauth && !inputs.health_cloud_signing && github.repository == 'hojune0330/TRAINORACLE-MOBILE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Check internal distribution and apply only an explicit build 4 assignment
+        env:
+          BUNDLE_ID: io.trainoracle.app
+          ASSIGN_HEALTH_4: ${{ inputs.assign_health_4 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: node scripts/health-store-status.mjs access
+
   web:
+    if: "!inputs.check_health_access && !inputs.assign_health_4 && inputs.online_oauth != inputs.health_cloud_signing"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -104,7 +134,42 @@ jobs:
           retention-days: 1
           compression-level: 9
 
+  health-testflight:
+    if: inputs.health_cloud_signing && !inputs.online_oauth && github.repository == 'hojune0330/TRAINORACLE-MOBILE'
+    needs: web
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      TEAM_ID: UYF9SW46K7
+      BUNDLE_ID: io.trainoracle.app
+    defaults:
+      run:
+        working-directory: publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: publisher
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.19.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: testflight-web-${{ github.run_id }}
+          path: publisher/www
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test scripts/configure-health.test.mjs scripts/generate-health-candidate.test.mjs
+      - run: node scripts/generate-health-candidate.mjs --enable-health --platform ios --enable-offline-preview
+      - name: Check Build, sign HealthKit archive and deliver to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: bash scripts/health-testflight.sh
+
   ios:
+    if: inputs.online_oauth && !inputs.health_cloud_signing
     needs: web
     runs-on: macos-15
     timeout-minutes: 60

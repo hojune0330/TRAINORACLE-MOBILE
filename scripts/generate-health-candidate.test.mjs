@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -12,7 +12,9 @@ const put = async (r, f, data) => { await mkdir(dirname(join(r, f)), { recursive
 const release = JSON.parse(await readFile(join(WRAPPER_ROOT, 'release-config.json'), 'utf8'));
 const cap = JSON.parse(await readFile(join(WRAPPER_ROOT, 'capacitor.config.json'), 'utf8'));
 async function fixture(t, platform = 'android', previewConfig) {
-  const root = await mkdtemp(join(tmpdir(), 'health-candidate-'));
+  // macOS can expose its temporary directory through /var -> /private/var.
+  // Resolve only that parent. The fixture and production symlink checks stay intact.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'health-candidate-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const [f, obj] of Object.entries({ 'release-config.json': release, 'capacitor.config.json': cap, 'package.json': {}, 'package-lock.json': {} })) await put(root, f, JSON.stringify(obj));
   await put(root, 'www/index.html', '<html><head></head><body>fixture</body></html>');
