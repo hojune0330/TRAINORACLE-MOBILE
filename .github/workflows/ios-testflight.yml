@@ -8,6 +8,10 @@ name: iOS TestFlight (signed archive and App Store Connect upload)
 on:
   workflow_dispatch:
     inputs:
+      check_health_access:
+        description: Read only TestFlight availability for builds 3 and 4, without changing testers
+        type: boolean
+        default: false
       online_oauth:
         description: Build the separately pinned online OAuth candidate
         type: boolean
@@ -28,8 +32,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  health-access:
+    if: inputs.check_health_access && !inputs.online_oauth && !inputs.health_cloud_signing && github.repository == 'hojune0330/TRAINORACLE-MOBILE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Read internal distribution counts only
+        env:
+          BUNDLE_ID: io.trainoracle.app
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: node scripts/health-store-status.mjs access
+
   web:
-    if: inputs.online_oauth != inputs.health_cloud_signing
+    if: "!inputs.check_health_access && inputs.online_oauth != inputs.health_cloud_signing"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
