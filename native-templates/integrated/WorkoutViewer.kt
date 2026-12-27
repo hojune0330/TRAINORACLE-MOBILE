@@ -23,6 +23,9 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.lifecycle.Lifecycle
 import com.getcapacitor.Plugin
+import com.getcapacitor.JSObject
+import com.getcapacitor.annotation.ActivityCallback
+import androidx.activity.result.ActivityResult
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
@@ -42,14 +45,32 @@ class WorkoutViewerPlugin : Plugin() {
                 return@runOnUiThread
             }
             try {
-                activity.startActivity(Intent(activity, WorkoutListActivity::class.java))
-                call.resolve()
+                val intent = Intent(activity, WorkoutListActivity::class.java)
+                    .putExtra("allowSelection", call.getBoolean("allowSelection", false) == true)
+                startActivityForResult(call, intent, "workoutSelected")
             } catch (_: Exception) { call.reject("UNAVAILABLE") }
         }
     }
+    @ActivityCallback
+    private fun workoutSelected(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val data = result.data
+        val url = android.net.Uri.parse(bridge.webView.url ?: "")
+        if (url.scheme != "https" || url.host != "localhost" || url.port != -1 ||
+            result.resultCode != Activity.RESULT_OK || data == null || call.getBoolean("allowSelection", false) != true) {
+            call.resolve()
+            return
+        }
+        val summary = JSObject()
+        summary.put("id", data.getStringExtra("id"))
+        summary.put("sport", data.getStringExtra("sport"))
+        summary.put("startedAt", data.getStringExtra("startedAt"))
+        summary.put("durationS", data.getLongExtra("durationS", 0L))
+        call.resolve(summary)
+    }
 }
 
-private const val DISCLOSURE = "Health Connect에서 최근 30일간의 운동 종류와 시작 시간, 종료 시간을 읽습니다. 이 기기에서만 보여 주며 일지나 서버에 저장하지 않습니다."
+private const val DISCLOSURE = "최근 30일 운동을 기기에서 읽습니다. 직접 선택하고 저장에 동의한 운동의 날짜, 종류와 소요 시간만 계정 일지에 보냅니다."
 private fun Activity.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 private fun Activity.label(value: String, size: Float = 16f, bold: Boolean = false) = TextView(this).apply {
     text = value
@@ -183,6 +204,18 @@ class WorkoutListActivity : ComponentActivity() {
                         "   " + DateFormat.getTimeFormat(this@WorkoutListActivity).format(date)
                     rows.addView(label(name + "    " + seconds/60 + "분 " + seconds%60 + "초",19f,true))
                     rows.addView(label(whenText,15f))
+                    if (intent.getBooleanExtra("allowSelection", false)) {
+                        rows.addView(Button(this@WorkoutListActivity).apply {
+                            text = "일지에 저장할 요약 확인"
+                            setOnClickListener {
+                                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isFinishing) return@setOnClickListener
+                                setResult(Activity.RESULT_OK, Intent().putExtra("id", item.metadata.id)
+                                    .putExtra("sport", name).putExtra("startedAt", item.startTime.toString())
+                                    .putExtra("durationS", seconds))
+                                finish()
+                            }
+                        })
+                    }
                     rows.addView(View(this@WorkoutListActivity).apply { setBackgroundColor(Color.LTGRAY) }, -1, 1)
                 }
             } catch (e: CancellationException) { throw e }

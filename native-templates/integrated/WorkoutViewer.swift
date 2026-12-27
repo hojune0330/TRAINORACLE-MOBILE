@@ -3,7 +3,7 @@ import WebKit
 import HealthKit
 import Capacitor
 
-// The WebView may open a screen. It cannot request permission or obtain samples.
+// Samples stay native. Only one user-selected summary can leave the sheet.
 @objc(WorkoutViewerPlugin)
 public final class WorkoutViewerPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "WorkoutViewerPlugin"
@@ -18,8 +18,17 @@ public final class WorkoutViewerPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("UNAVAILABLE")
                 return
             }
-            let screen = UINavigationController(rootViewController: WorkoutList(style: .insetGrouped))
-            parent.present(screen, animated: true) { call.resolve() }
+            let list = WorkoutList(style: .insetGrouped)
+            list.allowSelection = call.getBool("allowSelection") == true
+            list.finishSelection = { [weak self] summary in
+                guard let url = self?.bridge?.webView?.url, url.scheme == "capacitor", url.host == "localhost",
+                      url.port == nil, UIApplication.shared.applicationState == .active,
+                      let summary = summary else { call.resolve(); return }
+                call.resolve(summary)
+            }
+            let screen = UINavigationController(rootViewController: list)
+            screen.isModalInPresentation = true
+            parent.present(screen, animated: true)
         }
     }
 }
@@ -29,7 +38,9 @@ private final class WorkoutList: UITableViewController {
     private var active: HKQuery?
     private var request = UUID()
     private var rows: [HKWorkout] = []
-    private var message = "최근 30일 달리기를 불러오면 이 화면에 돌아올 때 새로고침합니다. 일지나 서버에 저장하지 않습니다."
+    var allowSelection = false
+    var finishSelection: ((JSObject?) -> Void)?
+    private var message = "최근 30일 달리기를 불러오면 이 화면에 돌아올 때 새로고침합니다. 조회만 하면 서버에 보내지 않습니다."
     private var refreshOnReturn = false
     private var busy = false
     private var didRead = false
@@ -61,7 +72,14 @@ private final class WorkoutList: UITableViewController {
         tableView.reloadData()
         read(request)
     }
-    @objc private func close() { refreshOnReturn = false; clearResults(); dismiss(animated: true) }
+    @objc private func close() { complete(nil) }
+    private func complete(_ summary: JSObject?) {
+        guard let done = finishSelection else { return }
+        finishSelection = nil
+        refreshOnReturn = false
+        clearResults()
+        dismiss(animated: true) { done(summary) }
+    }
     @objc private func clearResults() {
         request = UUID()
         if let q = active { store.stop(q) }
@@ -107,13 +125,30 @@ private final class WorkoutList: UITableViewController {
                 config.secondaryText = date
             }
             config.secondaryTextProperties.numberOfLines = 0
-            cell.selectionStyle = .none
+            if allowSelection {
+                cell.accessoryType = .disclosureIndicator
+                cell.accessibilityTraits = .button
+                cell.accessibilityHint = "계정 일지에 저장할 요약 확인"
+            } else { cell.selectionStyle = .none }
         }
         cell.contentConfiguration = config
         return cell
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.section == 1 {
+            guard allowSelection, !busy, rows.indices.contains(indexPath.row),
+                  UIApplication.shared.applicationState == .active else { return }
+            let workout = rows[indexPath.row]
+            var summary: JSObject = ["id": workout.uuid.uuidString, "sport": "달리기",
+                "startedAt": ISO8601DateFormatter().string(from: workout.startDate),
+                "durationS": Int(workout.duration.rounded())]
+            if let distance = workout.totalDistance?.doubleValue(for: .meter()), distance.isFinite, distance > 0 {
+                summary["distanceM"] = distance
+            }
+            complete(summary)
+            return
+        }
         guard indexPath.section == 0, !busy else { return }
         refreshOnReturn = false
         guard HKHealthStore.isHealthDataAvailable() else { finish([], "이 기기에서는 Apple 건강을 사용할 수 없습니다."); return }
@@ -149,7 +184,7 @@ private final class WorkoutList: UITableViewController {
                 self.didRead = true
                 let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
                 let detail = list.isEmpty ? "최근 30일 달리기가 보이지 않아요. 건강 앱에서 운동 읽기 권한을 확인해 주세요." :
-                    "최근 30일 중 최대 100건을 이 기기에서만 보여 줍니다."
+                    (self.allowSelection ? "달리기를 선택하면 계정 일지에 저장할 요약을 확인할 수 있어요." : "조회 전용입니다. 저장하려면 계정과 기록 보관 설정을 확인해 주세요.")
                 self.finish(list, "\(time) 확인\n\(detail)")
             }
         }

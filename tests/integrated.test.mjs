@@ -39,7 +39,9 @@ test('native sample readers stay outside the WebView',async()=>{
     const src=await readFile(new URL('../native-templates/integrated/WorkoutViewer.'+ext,import.meta.url),'utf8')
     assert.match(src,/call\.resolve\(\)/)
     if (ext==='swift') assert.match(src,/pluginMethods: \[CAPPluginMethod\] = /)
-    assert.doesNotMatch(src,/call\.resolve\([^)]+\)|URLSession|fetch\(|notifyListeners|evaluateJavaScript|insertRecords|requestWrite|sendBroadcast/)
+    assert.match(src,/allowSelection/)
+    assert.deepEqual(src.match(/call\.resolve\([^)]+\)/g),['call.resolve(summary)'])
+    assert.doesNotMatch(src,/URLSession|fetch\(|notifyListeners|evaluateJavaScript|insertRecords|requestWrite|sendBroadcast/)
   }
 })
 test('only a real tap on the visible local app opens the native sheet',async()=>{

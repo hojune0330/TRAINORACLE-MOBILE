@@ -20,8 +20,8 @@ COROS를 쓰면 최근 7일의 운동을 불러올 수 있어요. ‘새 운동�
 
 ### 각 스토어에 추가할 문장
 
-- iPhone에서는 Apple 건강에 기록된 최근 30일의 달리기를 이 기기에서만 볼 수 있어요.
-- Android에서는 삼성 헬스 등이 Health Connect에 공유한 최근 30일의 운동을 이 기기에서만 볼 수 있어요.
+- iPhone은 Apple 건강의 달리기, Android는 Health Connect의 운동을 최근 30일까지 보여 줍니다.
+- 계정에 로그인하고 온라인 보관을 켜면 고른 운동 한 건의 요약을 확인하고 계정 일지에 저장할 수 있어요.
 
 ## 심사 담당자용 안내 초안
 
@@ -44,12 +44,12 @@ COROS를 쓰면 최근 7일의 운동을 불러올 수 있어요. ‘새 운동�
 1. `integrated.yml`에서 PR의 모의 설정으로 양쪽 플랫폼을 빌드합니다. 모의 설정은 심사에 사용할 수 없습니다.
 2. 운영 환경에서 두 앱 출처의 일지와 COROS 요청, 비밀번호 로그인, 이메일 인증 및 재설정 후 복귀를 확인합니다. 계정 확인과 운동 보관 동의는 따로 진행합니다.
 3. 승인 후 main에서 사용하지 않은 빌드 번호로 실행합니다. Android의 서명 전 AAB는 체크섬과 패키지를 확인한 뒤 등록된 업로드 키로 서명하고 검증합니다. iOS는 TestFlight 업로드를 선택했을 때만 배포용으로 서명합니다.
-4. 실제 기기에서 Apple 건강은 달리기를, Health Connect는 운동 세션을 읽습니다. 사용자가 요청할 때만 권한을 요청하고 거부나 철회 후에도 일지를 쓸 수 있어야 합니다. 건강 화면은 최근 30일 중 최대 100건을 보여 주고 서버로 보내지 않습니다.
+4. 실제 기기에서 Apple 건강은 달리기를, Health Connect는 운동 세션을 읽습니다. 사용자가 요청할 때만 권한을 요청하고 거부나 철회 후에도 일지를 쓸 수 있어야 합니다. 최근 30일 중 최대 100건의 목록은 기기에만 표시하고 한 건을 고른 뒤 저장에 동의한 경우에만 요약을 계정에 보냅니다. 취소, 계정 전환, 중복 저장, 일지 재조회를 확인합니다.
 5. 실제 설치본에서 새 로그인, 가민 외부 동의 후 앱 복귀, 운동 하나 수신과 일지 재조회, 중복 방지, 코로스 수동 조회, 연결 해제, 계정 삭제 요청을 확인합니다. 심사 전 스토어의 건강 기능 신고와 자료 수집 항목을 최종 확인합니다.
 
 ### Google Play 앱 액세스 안내 초안
 
-Go to More, open Account and sign in with the review credentials supplied privately. Open the watch connections screen. Garmin requires storage consent and authorization in the external browser. COROS shows recent workouts on request. For local exercise history, choose Health Connect and tap the button to read workouts. Access is optional. This view does not upload device workouts to the journal.
+Go to More, open Account and sign in with the review credentials supplied privately. Enable online storage and open watch connections. Garmin requires external authorization. COROS shows recent workouts on request. For device exercise history, open Health Connect or Apple Health and allow read access. Viewing stays local. Select one workout and confirm to save its date, type, duration and optional Apple distance to the account journal. Cancel to skip saving.
 
 ## 별도 가민 전용 빌드의 기존 제출 절차
 
