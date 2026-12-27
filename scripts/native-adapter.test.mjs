@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
+import { installWorkoutViewer } from '../web-adapter/workout-viewer.js';
 const root = new URL('../', import.meta.url);
 const source = await readFile(new URL('web-adapter/bootstrap.js', root), 'utf8');
-const context = { URL, Blob, Uint8Array, btoa, Map, Set, Promise, globalThis: { btoa },
+const context = { URL, Blob, Uint8Array, btoa, Map, Set, Promise, installWorkoutViewer, globalThis: { btoa },
   Capacitor: { isNativePlatform: () => false }, registerPlugin: name => ({ name }),
   installOfflineHealthBootstrap: () => assert.fail('health preview must not start in this fixture') };
 vm.createContext(context);
@@ -13,6 +14,7 @@ const executableSource = source
   .replace(/^import \{ Capacitor, registerPlugin \} from '@capacitor\/core';\r?\n/m, '')
   .replace(/^import \{ App \} from '@capacitor\/app';\r?\n/m, '')
   .replace(/^import \{ installNativeOAuth \} from '\.\/native-oauth\.js';\r?\n/m, '')
+  .replace(/^import \{ installWorkoutViewer \} from '\.\/workout-viewer\.js';\r?\n/m, '')
   .replace(/\bexport /g, '');
 vm.runInContext(executableSource + '\nglobalThis.api = { MAX_DOCUMENT_BYTES, capabilities, safeDocumentPath, safeExternalURL, validFilename, blobPayload, installAdapter, NativeDocuments };', context);
 const api = context.globalThis.api;
