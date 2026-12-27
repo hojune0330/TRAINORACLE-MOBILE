@@ -1,8 +1,9 @@
-import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, copyFile, unlink, stat } from 'node:fs/promises';
+import { checkPackageSize, checkReleaseBudget, isReleasePackaging, planMobileOmissions } from './mobile-asset-budget.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { prepareWeb, prepareOutput, verifyOutput, SOURCE_SHA, ONLINE_SOURCE_SHA } from './prepare-web.mjs';
+import { prepareWeb, prepareOutput, verifyOutput, outputInventory, RECEIPT_FILE, SOURCE_SHA, ONLINE_SOURCE_SHA } from './prepare-web.mjs';
 import { ONLINE_OAUTH, onlineEnvironmentOverrides } from './online-oauth-config.mjs';
 import { parseOfflineHealthBuildArgs, createOfflineHealthBuildConfig } from './offline-health-config.mjs';
 const root=dirname(dirname(fileURLToPath(import.meta.url)));
@@ -42,6 +43,23 @@ if(!/<\/body\s*>/i.test(notices))throw Error('Existing notices document must be 
 notices=notices.replace(/<\/body\s*>/i,`<section id="mobile-native-notices"><h2>모바일 앱 런타임 고지</h2>${nativeNotices.join('\n')}</section></body>`);
 await writeFile(noticePath,notices);
 await copyFile(join(root,'native-templates/THIRD_PARTY_NOTICES.md'),join(www,'legal/mobile-native-notices.md'));
+// Only generated files in this run's initially empty www. Rebuild the hash
+// inventory below after the adapter, notices and asset selection are final.
+const releasePackaging = isReleasePackaging(viewer, process.env.GITHUB_EVENT_NAME, process.env.TRAINORACLE_RELEASE_PACKAGE);
+let omit = [];
+if (viewer) {
+  const files = await outputInventory(www, receipt.publicKeySha256);
+  omit = await planMobileOmissions(www, {sourceSha, files});
+  if (releasePackaging) checkReleaseBudget(files, omit, receipt, RECEIPT_FILE);
+  for (const file of omit) await unlink(join(www, file));
+  console.log(JSON.stringify({omittedLegacyAssets:omit.length,bytesSaved:omit.reduce((n,file)=>n+files[file].size,0)}));
+}
 const finalReceipt=await prepareOutput(www,{sourceSha,sourceBefore:receipt.sourceTree.before,sourceAfter:receipt.sourceTree.after,accountMode,onlineEnvironment});
 await verifyOutput(www,sourceSha,accountMode);
+if (releasePackaging) {
+  const count = omit.filter(file => !Object.hasOwn(finalReceipt.files, file)).length;
+  const receiptBytes = (await stat(join(www, RECEIPT_FILE))).size;
+  const bytes = checkPackageSize(finalReceipt.files, RECEIPT_FILE, receiptBytes, count);
+  console.log(JSON.stringify({releasePackageBytes:bytes}));
+}
 console.log(JSON.stringify({sourceSha:finalReceipt.sourceSha,scope:finalReceipt.verificationScope,sourceUnchanged:finalReceipt.sourceUnchanged,accountMode:finalReceipt.accountMode,files:Object.keys(finalReceipt.files).length,storeUploadEnabled:false}));
