@@ -60,7 +60,7 @@ export async function generateIntegrated(platform, build) {
     assert.equal(info.CFBundleURLTypes[0].CFBundleURLSchemes[0],release.appId)
     assert.equal(info.CFBundleVersion,build)
     assert.ok(!info.NSHealthShareUsageDescription && !info.TrainOracleHealthOfflineConsumerIntegrated)
-    info.NSHealthShareUsageDescription='최근 30일간 달린 날짜, 시간과 거리를 이 기기에서 확인할 때 사용합니다. 기록은 서버로 보내지 않습니다.'
+    info.NSHealthShareUsageDescription='최근 30일 달리기를 보여 주고, 직접 선택하고 동의한 운동의 날짜, 종류, 시간과 거리를 계정 일지에 저장합니다.'
     info.NSHealthUpdateUsageDescription='운동을 읽기만 하며 Apple 건강에 기록을 쓰지 않습니다.'
     const bridge=app+'NativeBridgeViewController.swift'
     const registered=addAfter(await get(bridge),'bridge?.registerPluginInstance(NativeDocumentsPlugin())','bridge?.registerPluginInstance(WorkoutViewerPlugin())')

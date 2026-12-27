@@ -1,11 +1,18 @@
-// Native-only. The bridge opens a sheet, never receives exercise data.
+// Only a native selection may return one summary for account review.
 export function installWorkoutViewer(env, platform, viewer) {
   if (!['ios', 'android'].includes(platform) || env !== env.top) return
   const ios = platform === 'ios'
   if (env.location.hostname !== 'localhost' || env.location.port || env.location.protocol !== (ios ? 'capacitor:' : 'https:')) return
   const doc = env.document
+  if (env.dispatchEvent && !env.trainOracleWorkoutPicker) {
+    Object.defineProperty(env, 'trainOracleWorkoutPicker', {value: Object.freeze({
+      platform, present: allowSelection => viewer.present({allowSelection: allowSelection === true})
+    })})
+    env.dispatchEvent(new Event('trainoracle:workout-ready'))
+  }
   const place = () => {
     for (const section of doc.querySelectorAll('.device-connections')) {
+      if (section.querySelector('[data-native-workout-slot]')) continue
       for (const row of section.querySelectorAll('.device-connections__providers li')) {
         const status = row.querySelector('span')
         const text = '이 기기에서만 조회 가능'
