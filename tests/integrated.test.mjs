@@ -5,6 +5,27 @@ import { validateDeviceReceipt } from '../scripts/generate-integrated.mjs'
 import { onlineEnvironmentOverrides } from '../scripts/online-oauth-config.mjs'
 import { ONLINE_SOURCE_SHA } from '../scripts/prepare-web.mjs'
 import { installWorkoutViewer } from '../web-adapter/workout-viewer.js'
+import { hasLegacyReference, legacyFiles, planMobileOmissions } from '../scripts/mobile-asset-budget.mjs'
+
+test('keep runtime artwork and dynamic room sprites offline', () => {
+  assert.equal(new Set(legacyFiles).size, 17)
+  for (const file of legacyFiles) {
+    assert.match(file, /^(oracle-v2\/[a-z0-9-]+\.png|games\/sleep-inn\/(tripo\/[a-z-]+\.glb|[a-z-]+\.png))$/)
+    assert.ok(hasLegacyReference(file))
+  }
+  for (const file of ['room.png', 'pieces.png', 'tripo/hooded-lamp-east.png', 'tripo/long-warm-stone-south.png',
+    'tripo/sealed-letter-south.png', 'illustrations/mari-profile-explain-v4.webp', 'run-bti/art/bg-01.webp']) {
+    assert.ok(!legacyFiles.includes('games/sleep-inn/' + file) && !legacyFiles.includes(file))
+    assert.equal(hasLegacyReference(file), false)
+  }
+  assert.ok(hasLegacyReference('url(/oracle-v2/' + '${pose}.png)'))
+  assert.ok(hasLegacyReference('src="sealed-letter.png"'))
+})
+
+test('unknown sources or incomplete inventories never omit files', async () => {
+  assert.deepEqual(await planMobileOmissions('.', {sourceSha:'a'.repeat(40), files:{}}), [])
+  assert.deepEqual(await planMobileOmissions('.', {sourceSha:ONLINE_SOURCE_SHA, files:{}}), [])
+})
 
 const config={
   "VITE_SUPABASE_URL": "https://zzzzzzzzzzzzzzzzzzzz.supabase.co",
