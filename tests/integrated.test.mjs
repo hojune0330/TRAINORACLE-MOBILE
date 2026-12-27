@@ -6,6 +6,7 @@ import { onlineEnvironmentOverrides } from '../scripts/online-oauth-config.mjs'
 import { ONLINE_SOURCE_SHA } from '../scripts/prepare-web.mjs'
 import { installWorkoutViewer } from '../web-adapter/workout-viewer.js'
 import { hasLegacyReference, legacyFiles, planMobileOmissions } from '../scripts/mobile-asset-budget.mjs'
+import './mobile-asset-budget.cases.mjs'
 
 test('keep runtime artwork and dynamic room sprites offline', () => {
   assert.equal(new Set(legacyFiles).size, 17)
