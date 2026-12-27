@@ -34,7 +34,10 @@ async function list(path, query) {
 const { data: apps } = await list('apps',{'filter[bundleId]':BUNDLE_ID,limit:'2'})
 if (apps.length!==1 || apps[0].attributes.bundleId!==BUNDLE_ID) throw Error('Expected one TrainOracle app')
 if (phase==='access') {
-  if (process.env.ASSIGN_HEALTH_4 !== 'true') {
+  const requested = ['4','5'].filter(n => process.env['ASSIGN_HEALTH_'+n] === 'true')
+  assert.ok(requested.length <= 1, 'Only one internal build may be assigned')
+  const [assignment] = requested
+  if (!assignment) {
     // Readiness checks never print reviewer credentials, user details or screenshots.
     const path='apps/'+apps[0].id+'/'
     const versions=await list(path+'appStoreVersions',{'filter[platform]':'IOS',limit:'20'})
@@ -85,12 +88,13 @@ if (phase==='access') {
       internalGroups:groups.length,automaticGroups:groups.filter(g=>g.all&&g.hasTesters).length,
       assignedGroups:assigned.length,assignedWithTesters:assigned.filter(g=>g.hasTesters).length,individual:individual.data.length>0}))
   }
-  if (process.env.ASSIGN_HEALTH_4==='true') {
-    const prev=versions.get('3'), next=versions.get('4')
+  if (assignment) {
+    const previous=assignment==='5'?'4':'3'
+    const prev=versions.get(previous), next=versions.get(assignment)
     assert.ok(prev && next && groups.length===1 && groups[0].hasTesters && !groups[0].all)
     const group=groups[0]
     assert.ok(group.ids.includes(prev.build.id) && prev.state==='IN_BETA_TESTING')
-    assert.equal(next.build.attributes.version,'4')
+    assert.equal(next.build.attributes.version,assignment)
     assert.equal(next.build.attributes.expired,false)
     assert.equal(next.build.attributes.processingState,'VALID')
     const route=group.prefix+'builds'
@@ -108,7 +112,7 @@ if (phase==='access') {
       const detail=await list('builds/'+next.build.id+'/buildBetaDetail',{})
       if(membership.data.some(b=>b.id===next.build.id) && membership.data.some(b=>b.id===prev.build.id)
         && detail.data.attributes.internalBuildState==='IN_BETA_TESTING') {
-        console.log('Internal group still has 3 and now has 4: IN_BETA_TESTING')
+        console.log('Internal group still has '+previous+' and now has '+assignment+': IN_BETA_TESTING')
         process.exit(0)
       }
       await wait(5000)
