@@ -71,7 +71,7 @@ test('only a real tap on the visible local app opens the native sheet',async()=>
 
 test('store upload waits for both release compilers and refuses PR credentials',async()=>{
   const text=await readFile(new URL('../.github/workflows/integrated.yml',import.meta.url),'utf8')
-  const parts=text.split('\n  internal:\n')
+  const parts=text.split(/\r?\n  internal:\r?\n/)
   assert.equal(parts.length,2)
   assert.doesNotMatch(parts[0],/secrets\.|scripts\/health-testflight/)
   assert.match(parts[1],/needs: \[web, android, ios\]/)

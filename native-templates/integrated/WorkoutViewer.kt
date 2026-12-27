@@ -102,6 +102,8 @@ class WorkoutListActivity : ComponentActivity() {
     private lateinit var rows: LinearLayout
     private var job: Job? = null
     private var awaitingGrant = false
+    private var didRead = false
+    private var refreshOnReturn = false
     private val permission = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
         awaitingGrant = false
         if (granted.containsAll(permissions)) refresh(false)
@@ -116,7 +118,7 @@ class WorkoutListActivity : ComponentActivity() {
         content.addView(label("Health Connect", 25f, true))
         content.addView(label(DISCLOSURE))
         load = Button(this).apply { text = "운동 기록 불러오기"; setOnClickListener { refresh(true) } }
-        status = label("삼성 헬스에만 기록이 있다면 삼성 헬스 설정에서 Health Connect에 운동을 공유해 주세요.")
+        status = label("운동을 불러오면 이 화면에 돌아올 때 새로고침합니다. 삼성 헬스에서는 Health Connect에 운동을 공유해 주세요.")
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; isSaveEnabled = false }
         content.addView(load)
@@ -145,6 +147,7 @@ class WorkoutListActivity : ComponentActivity() {
                 }
                 val client = HealthConnectClient.getOrCreate(this@WorkoutListActivity)
                 if (!client.permissionController.getGrantedPermissions().containsAll(permissions)) {
+                    didRead = false
                     if (canRequest) {
                         awaitingGrant = true
                         permission.launch(permissions)
@@ -159,8 +162,11 @@ class WorkoutListActivity : ComponentActivity() {
                 ensureActive()
                 if (isFinishing || isDestroyed) return@launch
                 val items = result.records.filter { it.startTime >= start && it.endTime <= end && it.endTime > it.startTime }
+                    .distinctBy { it.metadata.id }
+                didRead = true
+                val checked = DateFormat.getTimeFormat(this@WorkoutListActivity).format(Date()) + " 확인\n"
                 load.text = "새로고침"
-                hint(if (items.isEmpty()) "최근 30일에 표시할 운동이 없습니다. 삼성 헬스의 운동 공유 설정을 확인해 주세요."
+                hint(checked + if (items.isEmpty()) "최근 30일에 표시할 운동이 없습니다. 삼성 헬스의 운동 공유 설정을 확인해 주세요."
                      else "최근 운동 " + items.size + "건" + if (result.pageToken != null) " (최대 100건)" else "")
                 for (item in items) {
                     val name = when (item.exerciseType) {
@@ -183,7 +189,15 @@ class WorkoutListActivity : ComponentActivity() {
               catch (_: Exception) { awaitingGrant = false; hint("운동을 읽지 못했습니다. 앱 권한을 확인하고 다시 시도해 주세요.") }
         }
     }
+    override fun onResume() {
+        super.onResume()
+        if (refreshOnReturn && !awaitingGrant) {
+            refreshOnReturn = false
+            refresh(false)
+        }
+    }
     override fun onStop() {
+        refreshOnReturn = didRead && !awaitingGrant && !isFinishing
         job?.cancel()
         rows.removeAllViews()
         if (!awaitingGrant) hint("운동을 다시 불러오세요.")
