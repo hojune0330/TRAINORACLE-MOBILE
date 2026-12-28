@@ -4,7 +4,7 @@ import { basename, extname, join } from 'node:path'
 
 // Only this reviewed web revision uses the directional sprites and the
 // illustration catalog instead of the legacy artwork. New pins keep everything.
-const reviewed = '471357eca3aa5cea554cfdf8f6114a420d828b3e'
+const reviewed = '402089b413480f2f7f4822584a9630d356f70092'
 const fingerprint = 'a12c8e97a86d999e01ff9aa4894c1af1c97d602926ebf50d77c76bbc41ce2df7'
 const props = ['hooded-lamp', 'sealed-letter', 'long-warm-stone']
 export const legacyFiles = Object.freeze([
