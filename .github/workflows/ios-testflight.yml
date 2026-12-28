@@ -11,11 +11,15 @@ on:
   workflow_dispatch:
     inputs:
       check_health_access:
-        description: Check TestFlight access for builds 3 and 4
+        description: Check TestFlight access for builds 3, 4 and 5
         type: boolean
         default: false
       assign_health_4:
         description: With access check only, offer build 4 to the existing internal build 3 group
+        type: boolean
+        default: false
+      assign_health_5:
+        description: With access check only, offer build 5 to the existing internal build 4 group
         type: boolean
         default: false
       online_oauth:
@@ -51,10 +55,11 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - name: Check internal distribution and apply only an explicit build 4 assignment
+      - name: Check internal distribution and apply only the explicit assignment
         env:
           BUNDLE_ID: io.trainoracle.app
           ASSIGN_HEALTH_4: ${{ inputs.assign_health_4 }}
+          ASSIGN_HEALTH_5: ${{ inputs.assign_health_5 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
@@ -63,7 +68,7 @@ jobs:
   web:
     if: >-
       github.ref == 'refs/heads/main' && github.repository == 'hojune0330/TRAINORACLE-MOBILE' &&
-      !inputs.check_health_access && !inputs.assign_health_4 &&
+      !inputs.check_health_access && !inputs.assign_health_4 && !inputs.assign_health_5 &&
       inputs.online_oauth != inputs.health_cloud_signing &&
       (!inputs.issue_online_certificate || inputs.online_oauth)
     runs-on: ubuntu-latest
